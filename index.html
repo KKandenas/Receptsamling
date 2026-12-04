@@ -1990,6 +1990,42 @@ function escapeHtml(s){
   return d.innerHTML;
 }
 
+// Bygger en CSV-sträng (semikolon-avgränsad, som svenska Excel väntar sig).
+// Citerar fält som innehåller avgränsare, citattecken eller radbrytningar.
+function toCsv(rows){
+  const esc = (v) => {
+    const s = String(v == null ? '' : v);
+    return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  return rows.map(row => row.map(esc).join(';')).join('\r\n');
+}
+
+// Tolkar en CSV-sträng (stödjer både ";" och "," som avgränsare, och
+// citerade fält) till en array av rader (arrays av fält).
+function parseCsv(text){
+  const delimiter = (text.split('\n')[0] || '').includes(';') ? ';' : ',';
+  const rows = [];
+  let row = [], field = '', inQuotes = false;
+  for(let i = 0; i < text.length; i++){
+    const c = text[i];
+    if(inQuotes){
+      if(c === '"'){
+        if(text[i + 1] === '"'){ field += '"'; i++; }
+        else inQuotes = false;
+      }else field += c;
+    }else if(c === '"') inQuotes = true;
+    else if(c === delimiter){ row.push(field); field = ''; }
+    else if(c === '\n' || c === '\r'){
+      if(c === '\r' && text[i + 1] === '\n') i++;
+      row.push(field); field = '';
+      if(row.length > 1 || row[0] !== '') rows.push(row);
+      row = [];
+    }else field += c;
+  }
+  if(field !== '' || row.length) { row.push(field); rows.push(row); }
+  return rows;
+}
+
 searchInput.addEventListener('input', (e) => { searchTerm = e.target.value; renderGrid(); });
 document.getElementById('sortSelect').addEventListener('change', (e) => { sortMode = e.target.value; renderGrid(); });
 
@@ -2493,6 +2529,13 @@ function openIngredientCleanup(){
           <button class="btn btn-primary" id="saveAllBtn" type="button">✓ Spara alla</button>
           <span id="aiSuggestStatus" style="display:none; font-size:12.5px; color:var(--ink-soft);"></span>
         </div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+          <button class="btn btn-ghost" id="exportCleanupCsvBtn" type="button">⬇ Exportera till Excel (CSV)</button>
+          <button class="btn btn-ghost" id="importCleanupCsvBtn" type="button">⬆ Importera från Excel (CSV)</button>
+          <input type="file" id="importCleanupCsvInput" accept=".csv,text/csv" style="display:none;">
+          <span id="csvStatus" style="display:none; font-size:12.5px; color:var(--ink-soft);"></span>
+        </div>
+        <p class="explore-intro" style="font-size:12px; margin-top:-4px;">Exportera, redigera kolumnerna "Ny text" och "Kategori" i Excel i lugn och ro, och importera hela filen igen för att spara allt på en gång. Kategorier du skriver in som inte redan finns skapas automatiskt.</p>
         <div id="cleanupError" style="display:none; color:#A8432B; font-size:13.5px; margin-bottom:10px; font-weight:600;"></div>
         <div id="cleanupCount" style="font-size:12.5px; color:var(--ink-soft); margin-bottom:10px;"></div>
         <div id="cleanupList" style="max-height:420px; overflow-y:auto;"></div>
@@ -2639,6 +2682,97 @@ function openIngredientCleanup(){
     groups = uncategorizedIngredientGroups();
     saveAllBtn.disabled = false; saveAllBtn.textContent = '✓ Spara alla';
     renderCleanupList();
+  };
+
+  const csvStatus = document.getElementById('csvStatus');
+  function showCsvStatus(msg, ok){
+    csvStatus.style.display = '';
+    csvStatus.style.color = ok ? '#4B6B4E' : '#A8432B';
+    csvStatus.textContent = msg;
+  }
+
+  document.getElementById('exportCleanupCsvBtn').onclick = () => {
+    if(!groups.length){ showCsvStatus('Inget att exportera — allt är redan kategoriserat.', true); return; }
+    const header = ['Ursprunglig text (ändra inte)', 'Ny text', 'Kategori', 'Används i recept'];
+    const rows = groups.map(g => [
+      g.name,
+      g.suggestedName != null ? g.suggestedName : '',
+      (g.suggestedCategoryId ? (shopCategories.find(c => c.id === g.suggestedCategoryId) || {}).name : '') || '',
+      Array.from(g.recipeNames).join(', '),
+    ]);
+    const csv = '﻿' + toCsv([header, ...rows]);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ingredienser-att-stada-${new Date().toISOString().slice(0,10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showCsvStatus(`${groups.length} ingredienser exporterade. Fyll i "Ny text"/"Kategori" i Excel och importera filen igen.`, true);
+  };
+
+  const importInput = document.getElementById('importCleanupCsvInput');
+  document.getElementById('importCleanupCsvBtn').onclick = () => importInput.click();
+  importInput.onchange = async () => {
+    const file = importInput.files[0];
+    importInput.value = '';
+    if(!file) return;
+    const importBtn = document.getElementById('importCleanupCsvBtn');
+    importBtn.disabled = true; importBtn.textContent = 'Läser fil…';
+    try{
+      const text = (await file.text()).replace(/^﻿/, '');
+      const allRows = parseCsv(text);
+      if(allRows.length < 2) throw new Error('Filen innehåller inga rader att importera.');
+      const header = allRows[0].map(h => h.trim().toLowerCase());
+      const colOriginal = header.findIndex(h => h.startsWith('ursprunglig'));
+      const colNewName = header.findIndex(h => h.startsWith('ny text'));
+      const colCategory = header.findIndex(h => h.startsWith('kategori'));
+      if(colOriginal === -1) throw new Error('Hittar inte kolumnen "Ursprunglig text" — exportera en ny fil och ändra inte kolumnrubrikerna.');
+
+      let applied = 0, skippedEmpty = 0, skippedNotFound = 0, createdCategories = 0;
+      for(let i = 1; i < allRows.length; i++){
+        const r = allRows[i];
+        const original = (r[colOriginal] || '').trim();
+        if(!original) continue;
+        const newName = colNewName !== -1 ? (r[colNewName] || '').trim() : '';
+        const categoryName = colCategory !== -1 ? (r[colCategory] || '').trim() : '';
+        if(!newName && !categoryName){ skippedEmpty++; continue; }
+
+        importBtn.textContent = `Importerar… (${i} av ${allRows.length - 1})`;
+        const group = groups.find(g => g.name === original);
+        if(!group){ skippedNotFound++; continue; }
+
+        let categoryId = null;
+        if(categoryName){
+          const existing = shopCategories.find(c => c.name.toLowerCase() === categoryName.toLowerCase());
+          if(existing){ categoryId = existing.id; }
+          else{
+            const { data: cat, error: catError } = await createShopCategory(categoryName);
+            if(catError){ showCleanupError(`Kunde inte skapa kategorin "${categoryName}": ` + catError.message); continue; }
+            categoryId = cat.id;
+            createdCategories++;
+          }
+        }
+        const finalName = newName || original;
+        const { error } = await saveGroupResolution(group, finalName, categoryId);
+        if(error){ showCleanupError(error); continue; }
+        applied++;
+      }
+      groups = uncategorizedIngredientGroups();
+      renderCleanupList();
+      showCsvStatus(
+        `Import klar: ${applied} sparade` +
+        (createdCategories ? `, ${createdCategories} ny${createdCategories === 1 ? '' : 'a'} kategori${createdCategories === 1 ? '' : 'er'} skapad${createdCategories === 1 ? '' : 'e'}` : '') +
+        (skippedEmpty ? `, ${skippedEmpty} hoppade över (tomma rader)` : '') +
+        (skippedNotFound ? `, ${skippedNotFound} hittades inte (redan ändrade sedan export)` : '') + '.',
+        true
+      );
+    }catch(err){
+      showCsvStatus('Kunde inte importera filen: ' + (err.message || 'okänt fel'), false);
+    }
+    importBtn.disabled = false; importBtn.textContent = '⬆ Importera från Excel (CSV)';
   };
 }
 document.getElementById('cleanupIngredientsBtn').onclick = () => { closeMoreMenu(); openIngredientCleanup(); };
