@@ -898,6 +898,16 @@ function categoryForIngredientName(name){
   return entry ? entry.category_id : null;
 }
 
+// Tar bort (…), [...] (t.ex. kvarglömda "- [x]"-kryssrutor från
+// receptimport) och en eventuell dash som blir kvar efter det.
+function stripIngredientJunk(name){
+  let s = String(name || '');
+  s = s.replace(/[\(\[][^)\]]*[\)\]]/g, ' ');
+  s = s.replace(/\s+/g, ' ').trim();
+  s = s.replace(/[-–—]+\s*$/, '').trim();
+  return s;
+}
+
 async function setIngredientCategory(name, categoryId){
   const key = String(name || '').toLowerCase().trim();
   const existing = ingredientBank.find(b => b.ingredient === key);
@@ -2511,7 +2521,9 @@ function openIngredientCleanup(){
       const recipeList = Array.from(g.recipeNames);
       const recipeLabel = recipeList.slice(0, 3).map(escapeHtml).join(', ') + (recipeList.length > 3 ? ` +${recipeList.length - 3} till` : '');
       const nameValue = g.suggestedName != null ? g.suggestedName : g.name;
-      const suggestedBadge = g.suggestedName != null ? `<div class="ingredient-cleanup-suggested">✨ AI-förslag — granska och spara</div>` : '';
+      const suggestedBadge = g.suggestedName == null ? '' :
+        g.suggestedLocally ? `<div class="ingredient-cleanup-suggested">🧹 Kändes igen automatiskt — granska och spara</div>` :
+        `<div class="ingredient-cleanup-suggested">✨ AI-förslag — granska och spara</div>`;
       return `
         <div class="ingredientbank-row ingredient-cleanup-row" data-name="${escapeHtml(g.name)}" style="flex-wrap:wrap;">
           <div style="flex:1; min-width:200px;">
@@ -2529,13 +2541,7 @@ function openIngredientCleanup(){
       const originalName = row.dataset.name;
       const nameInput = row.querySelector('.ingredient-cleanup-name');
       row.querySelector('.ingredient-cleanup-strip').onclick = () => {
-        // Tar bort (…), [...] (t.ex. kvarglömda "- [x]"-kryssrutor från
-        // receptimport) och en eventuell dash som blir kvar efter det.
-        let s = nameInput.value;
-        s = s.replace(/[\(\[][^)\]]*[\)\]]/g, ' ');
-        s = s.replace(/\s+/g, ' ').trim();
-        s = s.replace(/[-–—]+\s*$/, '').trim();
-        nameInput.value = s;
+        nameInput.value = stripIngredientJunk(nameInput.value);
       };
       row.querySelector('.ingredient-cleanup-save').onclick = async () => {
         const saveBtn = row.querySelector('.ingredient-cleanup-save');
@@ -2558,25 +2564,53 @@ function openIngredientCleanup(){
   const aiStatus = document.getElementById('aiSuggestStatus');
   aiBtn.onclick = async () => {
     if(!groups.length) return;
-    aiBtn.disabled = true; aiBtn.textContent = 'Frågar AI…';
+    aiBtn.disabled = true; aiBtn.textContent = 'Analyserar…';
     aiStatus.style.display = ''; aiStatus.style.color = 'var(--ink-soft)';
-    aiStatus.textContent = `Analyserar ${groups.length} ingredienser…`;
+
+    // Steg 1: lös det som går lokalt, utan AI — om den skräpstädade texten
+    // redan finns i ingrediensbanken behövs ingen gissning alls.
+    let localCount = 0;
+    groups.forEach(g => {
+      if(g.suggestedName != null) return;
+      const stripped = stripIngredientJunk(g.name);
+      if(stripped === g.name) return;
+      const catId = categoryForIngredientName(stripped);
+      if(catId == null) return;
+      g.suggestedName = stripped;
+      g.suggestedCategoryId = catId;
+      g.suggestedLocally = true;
+      localCount++;
+    });
+    if(localCount) renderCleanupList();
+
+    const remaining = groups.filter(g => g.suggestedName == null);
+    if(!remaining.length){
+      aiStatus.textContent = `Allt löst automatiskt (${localCount}) — ingen AI behövdes. Granska nedan och klicka Spara (eller "Spara alla").`;
+      aiStatus.style.color = '#4B6B4E';
+      aiBtn.disabled = false; aiBtn.textContent = '✨ Föreslå med AI';
+      return;
+    }
+
+    aiBtn.textContent = 'Frågar AI…';
+    aiStatus.textContent = localCount
+      ? `${localCount} löstes automatiskt. Frågar AI om de återstående ${remaining.length}…`
+      : `Analyserar ${remaining.length} ingredienser…`;
     try{
-      const results = await fetchIngredientSuggestions(groups.map(g => g.name));
+      const results = await fetchIngredientSuggestions(remaining.map(g => g.name));
       let matched = 0;
       results.forEach(res => {
-        const group = groups.find(g => g.name === res.original);
+        const group = remaining.find(g => g.name === res.original);
         if(!group) return;
         matched++;
         group.suggestedName = (res.cleaned_name || res.original || '').trim() || group.name;
         const cat = shopCategories.find(c => c.name === res.category);
         group.suggestedCategoryId = cat ? cat.id : '';
       });
-      aiStatus.textContent = `Klart! Fick förslag för ${matched} av ${groups.length} ingredienser — granska nedan och klicka Spara (eller "Spara alla").`;
+      aiStatus.textContent = `Klart! ${localCount ? `${localCount} löstes automatiskt och ` : ''}fick AI-förslag för ${matched} av ${remaining.length} — granska nedan och klicka Spara (eller "Spara alla").`;
       aiStatus.style.color = '#4B6B4E';
       renderCleanupList();
     }catch(err){
-      aiStatus.textContent = 'Kunde inte hämta förslag: ' + (err.message || 'okänt fel');
+      aiStatus.textContent = (localCount ? `${localCount} löstes automatiskt. ` : '') + 'Kunde inte hämta AI-förslag för resten: ' + (err.message || 'okänt fel');
       aiStatus.style.color = '#A8432B';
     }
     aiBtn.disabled = false; aiBtn.textContent = '✨ Föreslå med AI';
