@@ -612,6 +612,10 @@
     <div class="plan-range" id="planRangeLabel"></div>
     <button class="btn btn-ghost" id="planNextWeek" type="button">Nästa ›</button>
     <button class="btn btn-secondary" id="planRandomize" type="button">🎲 Slumpa förslag</button>
+    <label class="plan-includeall" style="display:flex; align-items:center; gap:6px; font-size:13px; color:var(--ink-soft); cursor:pointer;">
+      <input type="checkbox" id="planIncludeAll" style="width:15px; height:15px; accent-color:var(--mustard-deep); cursor:pointer;">
+      Inkludera allt (även finare mat)
+    </label>
     <button class="btn btn-ghost" id="planShoppingList" type="button">🛒 Inköpslista</button>
     <button class="btn btn-ghost" id="planPrint" type="button">🖨 Ladda ner PDF</button>
     <div class="dropdown-wrap">
@@ -933,7 +937,15 @@ async function randomizeWeek(){
     if(r) usedGroupsThisWeek.add(varietyGroupFor(r));
   });
 
-  const pool = shuffleArray(recipes.filter(r => !usedRecipeIds.has(r.id) && isEligibleForPlan(r)));
+  let candidates = recipes.filter(r => !usedRecipeIds.has(r.id) && isEligibleForPlan(r));
+  const includeAllCheckbox = document.getElementById('planIncludeAll');
+  if(!(includeAllCheckbox && includeAllCheckbox.checked)){
+    // Prioritera vardagsmat-märkta recept — men bara om det finns tillräckligt många
+    // för att fylla veckan, annars är det bättre att ändå föreslå något än inget alls.
+    const everydayOnly = candidates.filter(r => r.is_everyday);
+    if(everydayOnly.length >= emptyDates.length) candidates = everydayOnly;
+  }
+  const pool = shuffleArray(candidates);
   const byGroup = {};
   pool.forEach(r => { const g = varietyGroupFor(r); (byGroup[g] = byGroup[g] || []).push(r); });
 
@@ -983,7 +995,7 @@ function openRecipePicker(onSelect){
     const term = searchInput.value.trim().toLowerCase();
     const matches = recipes.filter(r => !term || r.name.toLowerCase().includes(term)).slice(0, 50);
     list.innerHTML = matches.length
-      ? matches.map(r => `<button type="button" class="picker-item" data-id="${r.id}">${escapeHtml(r.name)}<span class="picker-item-owner">${escapeHtml(ownerName(r.owner_id))}</span></button>`).join('')
+      ? matches.map(r => `<button type="button" class="picker-item" data-id="${r.id}">${r.is_everyday ? '<span title="Vardagsmat">🍽️ </span>' : ''}${escapeHtml(r.name)}<span class="picker-item-owner">${escapeHtml(ownerName(r.owner_id))}</span></button>`).join('')
       : `<div style="padding:14px; color:var(--ink-soft); font-size:13.5px;">Inga träffar.</div>`;
     list.querySelectorAll('.picker-item').forEach(btn => {
       btn.onclick = () => { box.remove(); onSelect(btn.dataset.id); };
@@ -1901,6 +1913,7 @@ function openDetail(id){
         name: r.name, link: r.link, note: r.note, images: imagesOf(r),
         tags: r.tags || [], ingredients: r.ingredients || [], instructions: r.instructions || [],
         time_minutes: r.time_minutes || null, servings: r.servings || null,
+        is_everyday: r.is_everyday || false,
         owner_id: currentUser.id, copied_from: r.id
       };
       const { error } = await sb.from('recipes').insert([payload]);
@@ -2760,6 +2773,12 @@ function openForm(id){
           </div>
         </div>
         <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; text-transform:none; letter-spacing:0; font-size:14.5px; color:var(--ink);">
+            <input type="checkbox" id="fEveryday" style="width:17px; height:17px; accent-color:var(--mustard-deep); cursor:pointer;" ${existing && existing.is_everyday ? 'checked' : ''}>
+            Vardagsmat (lämplig för en vanlig veckodag — används av "Slumpa förslag" i veckoplaneringen)
+          </label>
+        </div>
+        <div class="field">
           <label>Bilder (valfritt, flera går bra)</label>
           <div class="imgpick">
             <label class="filelabel" for="fImage">Välj bilder</label>
@@ -3013,7 +3032,8 @@ function openForm(id){
       ingredients,
       instructions,
       time_minutes: timeVal ? Number(timeVal) : null,
-      servings: servingsVal ? Number(servingsVal) : null
+      servings: servingsVal ? Number(servingsVal) : null,
+      is_everyday: document.getElementById('fEveryday').checked
     };
 
     let error;
