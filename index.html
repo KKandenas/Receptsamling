@@ -368,6 +368,19 @@
   .chip-select.active{ background:var(--mustard); border-color:var(--mustard); color:#251C0B; }
   .customtag{ display:flex; gap:8px; margin-top:9px; }
   .customtag input{ flex:1; }
+  .ingredient-rows{ display:flex; flex-direction:column; gap:8px; margin-top:4px; }
+  .ingredient-row{ display:flex; gap:8px; align-items:center; }
+  .ingredient-row input.ingredient-amount{ width:90px; flex:0 0 auto; }
+  .ingredient-row input.ingredient-name{ flex:1; min-width:0; }
+  .ingredient-row-remove{
+    background:none; border:none; color:var(--brick); font-size:16px; cursor:pointer; padding:4px; flex:0 0 auto;
+  }
+  .ingredient-paste{ margin-top:14px; border-top:1px solid #EDE4CC; padding-top:12px; }
+  .ingredient-paste label{
+    display:block; font-family:'IBM Plex Mono',monospace; font-size:10.5px; text-transform:uppercase;
+    letter-spacing:.08em; color:#8C8262; margin-bottom:6px;
+  }
+  .ingredient-paste textarea{ margin-bottom:8px; }
   .imgpick{
     display:flex; align-items:center; gap:12px; flex-wrap:wrap;
   }
@@ -793,33 +806,52 @@ async function loadIngredientBank(){
   ingredientBank = error ? [] : (data || []);
 }
 
-// Mängd-enheter vi känner igen framför en ingrediens, så "2 dl mjölk" och
-// "3 dl mjölk" kan matchas mot samma ingrediensbank-post ("mjölk"). Ingen
-// exakt vetenskap — stavningsvarianter (t.ex. "lök" vs "gul lök") blir
-// fortfarande separata poster som får kategoriseras var för sig.
+// Mängd-enheter vi känner igen framför en ingrediens, så "2 dl mjölk" delas
+// upp i mängden "2 dl" och ingrediensen "mjölk". Ingen exakt vetenskap —
+// stavningsvarianter (t.ex. "lök" vs "gul lök") blir fortfarande separata
+// ingrediensbank-poster som får kategoriseras var för sig.
 const INGREDIENT_UNITS = [
   'g','gram','kg','kilo','dl','cl','ml','l','liter','msk','matsked','matskedar','tsk','tesked','teskedar',
   'st','styck','stycken','port','portion','portioner','burk','burkar','paket','förpackning','förpackningar',
   'påse','påsar','klyfta','klyftor','skiva','skivor','nypa','knippe','bunt','buntar','näve','krm'
 ];
-function normalizeIngredientKey(line){
-  let s = String(line || '').toLowerCase().trim();
-  s = s.replace(/\([^)]*\)/g, ' '); // "(400 g)" o.dyl.
-  s = s.replace(/^(ca\.?\s+)?[\d½¼¾⅓⅔.,/]+(\s*[-–]\s*[\d½¼¾⅓⅔.,/]+)?\s*/i, '');
-  const unitPattern = new RegExp('^(' + INGREDIENT_UNITS.join('|') + ')\\.?\\s+', 'i');
-  s = s.replace(unitPattern, '');
-  s = s.replace(/^[\s,.:;-]+|[\s,.:;-]+$/g, '').trim();
-  return s || String(line || '').toLowerCase().trim();
+// Delar en fritextrad som "2 dl mjölk" eller "1 st ägg" i { amount, name }.
+// Rader utan en inledande mängd (t.ex. "Salt och peppar") får amount: ''.
+function splitIngredientLine(line){
+  const raw = String(line || '').trim();
+  if(!raw) return { amount: '', name: '' };
+  const m = raw.match(/^((?:ca\.?\s+)?[\d½¼¾⅓⅔]+(?:[.,/][\d½¼¾⅓⅔]+)?(?:\s*[-–]\s*[\d½¼¾⅓⅔]+(?:[.,/][\d½¼¾⅓⅔]+)?)?)\s*(.*)$/i);
+  if(!m || !m[1] || !m[2]) return { amount: '', name: raw };
+  let amount = m[1].trim();
+  let rest = m[2].trim();
+  const unitMatch = rest.match(new RegExp('^(' + INGREDIENT_UNITS.join('|') + ')\\.?(\\s+|$)', 'i'));
+  if(unitMatch){
+    amount = (amount + ' ' + unitMatch[1]).trim();
+    rest = rest.slice(unitMatch[0].length).trim();
+  }
+  if(!rest) return { amount: '', name: raw };
+  return { amount, name: rest };
 }
 
-function categoryForIngredient(line){
-  const key = normalizeIngredientKey(line);
+// Strukturerade ingredienser om de finns, annars tolkade på begäran ur den
+// gamla fri-textlistan (recept som inte hunnit migreras än).
+function ingredientsOf(r){
+  if(r.ingredients_structured && r.ingredients_structured.length) return r.ingredients_structured;
+  if(r.ingredients && r.ingredients.length) return r.ingredients.map(splitIngredientLine);
+  return [];
+}
+function ingredientText(item){
+  return item.amount ? `${item.amount} ${item.name}` : item.name;
+}
+
+function categoryForIngredientName(name){
+  const key = String(name || '').toLowerCase().trim();
   const entry = ingredientBank.find(b => b.ingredient === key);
   return entry ? entry.category_id : null;
 }
 
-async function setIngredientCategory(line, categoryId){
-  const key = normalizeIngredientKey(line);
+async function setIngredientCategory(name, categoryId){
+  const key = String(name || '').toLowerCase().trim();
   const existing = ingredientBank.find(b => b.ingredient === key);
   if(existing){
     const { error } = await sb.from('ingredient_bank').update({ category_id: categoryId }).eq('id', existing.id);
@@ -1096,8 +1128,8 @@ function saveShoppingChecked(weekKey, checked){
 function buildShoppingItems(weekRecipes){
   const items = [];
   weekRecipes.forEach(r => {
-    (r.ingredients || []).forEach((ing, idx) => {
-      items.push({ ing, recipeName: r.name, key: r.id + '::' + idx, categoryId: categoryForIngredient(ing) });
+    ingredientsOf(r).forEach((item, idx) => {
+      items.push({ ing: ingredientText(item), name: item.name, recipeName: r.name, key: r.id + '::' + idx, categoryId: categoryForIngredientName(item.name) });
     });
   });
   return items;
@@ -1118,9 +1150,9 @@ function groupShoppingItems(items){
   return sections;
 }
 
-function categorySelectHtml(itemIng){
+function categorySelectHtml(itemName){
   const options = shopCategories.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
-  return `<select class="shop-categorize" data-ing="${escapeHtml(itemIng)}">
+  return `<select class="shop-categorize" data-name="${escapeHtml(itemName)}">
     <option value="">Kategorisera…</option>
     ${options}
     <option value="__new__">+ Ny kategori…</option>
@@ -1139,7 +1171,7 @@ function shopSectionHtml(section, checked){
           return `<div class="shop-item${isChecked ? ' checked' : ''}">
             <input type="checkbox" id="shop-${item.key}" data-key="${item.key}" ${isChecked ? 'checked' : ''}>
             <label for="shop-${item.key}">${escapeHtml(item.ing)} <span class="shop-item-recipe">— ${escapeHtml(item.recipeName)}</span></label>
-            ${section.id === null ? categorySelectHtml(item.ing) : ''}
+            ${section.id === null ? categorySelectHtml(item.name) : ''}
           </div>`;
         }).join('')}
       </div>
@@ -1213,7 +1245,7 @@ function openShoppingList(){
   function bindCategorySelects(){
     modalRoot.querySelectorAll('.shop-categorize').forEach(sel => {
       sel.onchange = async () => {
-        const ing = sel.dataset.ing;
+        const name = sel.dataset.name;
         if(sel.value === '__new__'){
           const wrap = document.createElement('div');
           wrap.className = 'shop-newcat';
@@ -1227,14 +1259,14 @@ function openShoppingList(){
           wrap.querySelector('.shop-newcat-add').onclick = async () => {
             const { data: cat, error } = await createShopCategory(input.value);
             if(error || !cat){ showShopError('Kunde inte lägga till kategori: ' + (error ? error.message : 'okänt fel')); return; }
-            const catError = await setIngredientCategory(ing, cat.id);
+            const catError = await setIngredientCategory(name, cat.id);
             if(catError){ showShopError('Kunde inte spara kategori: ' + catError.message); return; }
             render();
           };
           return;
         }
         if(!sel.value) return;
-        const error = await setIngredientCategory(ing, sel.value);
+        const error = await setIngredientCategory(name, sel.value);
         if(error){ showShopError('Kunde inte spara kategori: ' + error.message); return; }
         render();
       };
@@ -1308,7 +1340,8 @@ function drawWeekPlanPdfDayColumn(doc, day, x, width, top){
   doc.text('INKÖPSLISTA', x, cy);
   cy += 12;
 
-  if(!(r.ingredients && r.ingredients.length)){
+  const dayIngredients = ingredientsOf(r);
+  if(!dayIngredients.length){
     doc.setFont('times', 'italic'); doc.setFontSize(9);
     doc.setTextColor(...PDF_COLOR.muted);
     const lines = doc.splitTextToSize('Inga sparade ingredienser — kolla receptet manuellt.', width);
@@ -1316,11 +1349,11 @@ function drawWeekPlanPdfDayColumn(doc, day, x, width, top){
     return;
   }
   doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5);
-  r.ingredients.forEach(ing => {
+  dayIngredients.forEach(item => {
     doc.setDrawColor(...PDF_COLOR.ink); doc.setLineWidth(0.6);
     doc.rect(x, cy, 7, 7);
     doc.setTextColor(...PDF_COLOR.ink);
-    const lines = doc.splitTextToSize(ing, width - 13);
+    const lines = doc.splitTextToSize(ingredientText(item), width - 13);
     doc.text(lines, x + 12, cy + 6);
     cy += Math.max(lines.length * 11, 13) + 4;
   });
@@ -1671,8 +1704,26 @@ async function loadRecipes(){
   await loadComments();
   await loadShopCategories();
   await loadIngredientBank();
+  await migrateLegacyIngredients();
   renderTagBar();
   renderGrid();
+}
+
+// Engångsmigrering: recept som sparats innan mängd/ingrediens delades upp
+// har bara den gamla fri-textlistan. Tolkar den en gång och sparar som
+// ingredients_structured, så kategoriseringen i inköpslistan blir tillförlitlig
+// för alla recept, inte bara nya. Körs vid varje inläsning men är billig
+// (ett no-op) för recept som redan migrerats.
+async function migrateLegacyIngredients(){
+  const needsMigration = recipes.filter(r =>
+    (!r.ingredients_structured || !r.ingredients_structured.length) && r.ingredients && r.ingredients.length
+  );
+  if(!needsMigration.length) return;
+  await Promise.all(needsMigration.map(async r => {
+    const structured = r.ingredients.map(splitIngredientLine);
+    const { error } = await sb.from('recipes').update({ ingredients_structured: structured }).eq('id', r.id);
+    if(!error) r.ingredients_structured = structured;
+  }));
 }
 
 function allTagsInUse(){
@@ -1716,7 +1767,7 @@ function renderTagBar(){
 function matchesFilters(r){
   const term = searchTerm.toLowerCase();
   const textOk = !term || r.name.toLowerCase().includes(term) || (r.note || '').toLowerCase().includes(term)
-    || (r.ingredients || []).some(ing => ing.toLowerCase().includes(term))
+    || ingredientsOf(r).some(item => ingredientText(item).toLowerCase().includes(term))
     || (r.instructions || []).some(step => step.toLowerCase().includes(term));
   const tagOk = activeTagFilters.size === 0 || (r.tags||[]).some(t => activeTagFilters.has(t));
   let scopeOk;
@@ -1734,7 +1785,7 @@ function imagesOf(r){
 
 const RECIPE_STATUS_LABEL = { link_only: 'Endast länk', partial: 'Ofullständigt' };
 function recipeStatus(r){
-  const hasIngredients = !!(r.ingredients && r.ingredients.length);
+  const hasIngredients = ingredientsOf(r).length > 0;
   const hasInstructions = !!(r.instructions && r.instructions.length);
   if(hasIngredients && hasInstructions) return 'full';
   if(r.link && !hasIngredients && !hasInstructions) return 'link_only';
@@ -1946,6 +1997,7 @@ function openDetail(id){
   const imgs = imagesOf(r);
   const hasImage = imgs.length > 0;
   const galleryRest = imgs.slice(1);
+  const ingredientItems = ingredientsOf(r);
   modalRoot.innerHTML = `
     <div class="overlay" id="ovDetail">
       <div class="modal detail-modal">
@@ -1979,7 +2031,7 @@ function openDetail(id){
         </div>
         ${galleryRest.length ? `<div class="detail-gallery">${galleryRest.map((src,i) => `<img src="${src}" alt="" data-idx="${i+1}">`).join('')}</div>` : ''}
         ${r.link ? `<div><a class="detail-link" href="${r.link}" target="_blank" rel="noopener">${escapeHtml(r.link)}</a></div>` : ''}
-        ${r.ingredients && r.ingredients.length ? `<div class="detail-rating-label" style="margin-top:14px;">Ingredienser</div><ul class="detail-ingredients">${r.ingredients.map(ing => `<li>${escapeHtml(ing)}</li>`).join('')}</ul>` : ''}
+        ${ingredientItems.length ? `<div class="detail-rating-label" style="margin-top:14px;">Ingredienser</div><ul class="detail-ingredients">${ingredientItems.map(item => `<li>${escapeHtml(ingredientText(item))}</li>`).join('')}</ul>` : ''}
         ${r.instructions && r.instructions.length ? `<div class="detail-rating-label" style="margin-top:14px;">Instruktioner</div><ol class="detail-instructions">${r.instructions.map(step => `<li>${escapeHtml(step)}</li>`).join('')}</ol>` : ''}
         ${r.note ? `<div class="detail-text">${escapeHtml(r.note)}</div>` : ''}
         <div class="detail-date">Sparat ${new Date(r.created_at).toLocaleDateString('sv-SE', {year:'numeric', month:'long', day:'numeric'})}</div>
@@ -2065,7 +2117,7 @@ function openDetail(id){
       copyBtn.disabled = true; copyBtn.textContent = 'Kopierar…';
       const payload = {
         name: r.name, link: r.link, note: r.note, images: imagesOf(r),
-        tags: r.tags || [], ingredients: r.ingredients || [], instructions: r.instructions || [],
+        tags: r.tags || [], ingredients_structured: ingredientsOf(r), instructions: r.instructions || [],
         time_minutes: r.time_minutes || null, servings: r.servings || null,
         is_everyday: r.is_everyday || false,
         owner_id: currentUser.id, copied_from: r.id
@@ -2392,7 +2444,8 @@ function drawRecipeBookPage(doc, r, ctx){
 
   // Krymp texten lite för ovanligt långa recept, så det mesta ryms på en sida
   // (ingen sidbrytning mitt i ett recept — boken ska ha ett recept per sida).
-  const totalLines = (r.ingredients || []).length + (r.instructions || []).length;
+  const ingredientItems = ingredientsOf(r);
+  const totalLines = ingredientItems.length + (r.instructions || []).length;
   const bodyFontSize = totalLines > 26 ? 9.5 : totalLines > 18 ? 10 : 11;
   const lineHeight = bodyFontSize + 3;
 
@@ -2403,9 +2456,9 @@ function drawRecipeBookPage(doc, r, ctx){
   ly += 18;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(bodyFontSize);
-  if(r.ingredients && r.ingredients.length){
-    r.ingredients.forEach(ing => {
-      const lines = doc.splitTextToSize('•  ' + ing, colWidth);
+  if(ingredientItems.length){
+    ingredientItems.forEach(item => {
+      const lines = doc.splitTextToSize('•  ' + ingredientText(item), colWidth);
       doc.text(lines, leftX, ly);
       ly += lines.length * lineHeight + 3;
     });
@@ -2802,7 +2855,7 @@ async function fetchLinkPreview(url){
 
 function openBackfillIngredients(){
   const candidates = recipes.filter(r =>
-    r.owner_id === (currentUser && currentUser.id) && r.link && !(r.ingredients && r.ingredients.length)
+    r.owner_id === (currentUser && currentUser.id) && r.link && !ingredientsOf(r).length
   );
   modalRoot.innerHTML = `
     <div class="overlay" id="ovBackfill">
@@ -2841,12 +2894,13 @@ function openBackfillIngredients(){
         if(info.ingredients && info.ingredients.length){
           // Select the row back after saving, so we report what Postgres actually
           // stored — not just that the request didn't error out.
-          const { data: saved, error } = await sb.from('recipes').update({ ingredients: info.ingredients }).eq('id', r.id).select();
+          const structured = info.ingredients.map(splitIngredientLine);
+          const { data: saved, error } = await sb.from('recipes').update({ ingredients_structured: structured }).eq('id', r.id).select();
           if(error){ if(row) row.textContent = 'Kunde inte spara: ' + error.message; }
-          else if(!saved || !saved.length || !(saved[0].ingredients && saved[0].ingredients.length)){
+          else if(!saved || !saved.length || !(saved[0].ingredients_structured && saved[0].ingredients_structured.length)){
             if(row) row.textContent = 'Sparades inte som väntat — testa gärna igen';
           }else{
-            found++; if(row) row.textContent = `✓ Hittade ${saved[0].ingredients.length} ingredienser`;
+            found++; if(row) row.textContent = `✓ Hittade ${saved[0].ingredients_structured.length} ingredienser`;
           }
         }else{
           if(row) row.textContent = 'Hittade ingen ingredienslista på sidan';
@@ -2870,6 +2924,7 @@ function openForm(id){
   const existing = id ? recipes.find(r => r.id === id) : null;
   const chosenTags = new Set(existing ? existing.tags : []);
   let imageList = existing ? imagesOf(existing).slice() : [];
+  let ingredientRows = existing ? ingredientsOf(existing).map(item => ({ ...item })) : [];
 
   modalRoot.innerHTML = `
     <div class="overlay" id="ovForm">
@@ -2909,8 +2964,14 @@ function openForm(id){
           <textarea id="fText" placeholder="Klistra in eller skriv receptet, eller lägg till en kommentar…">${existing && existing.note ? escapeHtml(existing.note) : ''}</textarea>
         </div>
         <div class="field">
-          <label for="fIngredients">Ingredienser (valfritt, en per rad)</label>
-          <textarea id="fIngredients" placeholder="T.ex.&#10;400 g kycklingfilé&#10;2 dl grädde&#10;1 gul lök" style="min-height:80px;">${existing && existing.ingredients && existing.ingredients.length ? escapeHtml(existing.ingredients.join('\n')) : ''}</textarea>
+          <label>Ingredienser (valfritt)</label>
+          <div class="ingredient-rows" id="ingredientRows"></div>
+          <button class="btn btn-ghost" id="addIngredientRow" type="button" style="margin-top:8px;">+ Lägg till ingrediens</button>
+          <div class="ingredient-paste">
+            <label for="fIngredientsPaste">Eller klistra in flera rader på en gång</label>
+            <textarea id="fIngredientsPaste" placeholder="T.ex.&#10;400 g kycklingfilé&#10;2 dl grädde&#10;1 gul lök" style="min-height:70px;"></textarea>
+            <button class="btn btn-secondary" id="splitIngredientsBtn" type="button">Dela upp och lägg till</button>
+          </div>
         </div>
         <div class="field">
           <label for="fInstructions">Instruktioner (valfritt, ett steg per rad)</label>
@@ -2998,6 +3059,41 @@ function openForm(id){
   }
   renderThumbs();
 
+  function renderIngredientRows(){
+    const wrap = document.getElementById('ingredientRows');
+    wrap.innerHTML = ingredientRows.map((item, idx) => `
+      <div class="ingredient-row" data-idx="${idx}">
+        <input type="text" class="ingredient-amount" placeholder="Mängd" value="${escapeHtml(item.amount || '')}">
+        <input type="text" class="ingredient-name" placeholder="Ingrediens" value="${escapeHtml(item.name || '')}">
+        <button type="button" class="ingredient-row-remove" aria-label="Ta bort rad">✕</button>
+      </div>
+    `).join('');
+    wrap.querySelectorAll('.ingredient-row').forEach(row => {
+      const idx = Number(row.dataset.idx);
+      row.querySelector('.ingredient-amount').oninput = (e) => { ingredientRows[idx].amount = e.target.value; };
+      row.querySelector('.ingredient-name').oninput = (e) => { ingredientRows[idx].name = e.target.value; };
+      row.querySelector('.ingredient-row-remove').onclick = () => { ingredientRows.splice(idx, 1); renderIngredientRows(); };
+    });
+  }
+  renderIngredientRows();
+
+  document.getElementById('addIngredientRow').onclick = () => {
+    ingredientRows.push({ amount: '', name: '' });
+    renderIngredientRows();
+    const rows = document.querySelectorAll('#ingredientRows .ingredient-row');
+    const last = rows[rows.length - 1];
+    if(last) last.querySelector('.ingredient-name').focus();
+  };
+
+  document.getElementById('splitIngredientsBtn').onclick = () => {
+    const pasteInput = document.getElementById('fIngredientsPaste');
+    const lines = pasteInput.value.split('\n').map(s => s.trim()).filter(Boolean);
+    if(!lines.length) return;
+    lines.forEach(line => ingredientRows.push(splitIngredientLine(line)));
+    pasteInput.value = '';
+    renderIngredientRows();
+  };
+
   document.getElementById('fetchLinkBtn').onclick = async () => {
     const linkInput = document.getElementById('fLink');
     const status = document.getElementById('linkFetchStatus');
@@ -3012,7 +3108,6 @@ function openForm(id){
     try{
       const info = await fetchLinkPreview(url);
       const nameInput = document.getElementById('fName');
-      const ingredientsInput = document.getElementById('fIngredients');
       const instructionsInput = document.getElementById('fInstructions');
       const timeInput = document.getElementById('fTime');
       const servingsInput = document.getElementById('fServings');
@@ -3021,8 +3116,9 @@ function openForm(id){
         imageList.push(info.image);
         renderThumbs();
       }
-      if(info.ingredients && info.ingredients.length && !ingredientsInput.value.trim()){
-        ingredientsInput.value = info.ingredients.join('\n');
+      if(info.ingredients && info.ingredients.length && !ingredientRows.length){
+        info.ingredients.forEach(line => ingredientRows.push(splitIngredientLine(line)));
+        renderIngredientRows();
       }
       if(info.instructions && info.instructions.length && !instructionsInput.value.trim()){
         instructionsInput.value = info.instructions.join('\n');
@@ -3113,13 +3209,13 @@ function openForm(id){
       if(info && info.error) throw new Error(info.error);
 
       const nameInput = document.getElementById('fName');
-      const ingredientsInput = document.getElementById('fIngredients');
       const instructionsInput = document.getElementById('fInstructions');
       const timeInput = document.getElementById('fTime');
       const servingsInput = document.getElementById('fServings');
       if(info.title && !nameInput.value.trim()) nameInput.value = info.title;
-      if(info.ingredients && info.ingredients.length && !ingredientsInput.value.trim()){
-        ingredientsInput.value = info.ingredients.join('\n');
+      if(info.ingredients && info.ingredients.length && !ingredientRows.length){
+        info.ingredients.forEach(line => ingredientRows.push(splitIngredientLine(line)));
+        renderIngredientRows();
       }
       if(info.instructions && info.instructions.length && !instructionsInput.value.trim()){
         instructionsInput.value = info.instructions.join('\n');
@@ -3170,7 +3266,9 @@ function openForm(id){
     if(!name){ formError.textContent = 'Skriv ett receptnamn.'; formError.style.display=''; return; }
     const link = document.getElementById('fLink').value.trim();
     const note = document.getElementById('fText').value.trim();
-    const ingredients = document.getElementById('fIngredients').value.split('\n').map(s => s.trim()).filter(Boolean);
+    const ingredients_structured = ingredientRows
+      .map(item => ({ amount: (item.amount || '').trim(), name: (item.name || '').trim() }))
+      .filter(item => item.name);
     const instructions = document.getElementById('fInstructions').value.split('\n').map(s => s.trim()).filter(Boolean);
     const timeVal = document.getElementById('fTime').value.trim();
     const servingsVal = document.getElementById('fServings').value.trim();
@@ -3183,7 +3281,7 @@ function openForm(id){
       note: note || null,
       images: imageList,
       tags: Array.from(chosenTags),
-      ingredients,
+      ingredients_structured,
       instructions,
       time_minutes: timeVal ? Number(timeVal) : null,
       servings: servingsVal ? Number(servingsVal) : null,
