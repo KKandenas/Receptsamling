@@ -10,7 +10,11 @@
 // (samma secret som parse-recipe-image använder).
 
 const GEMINI_API_KEY = Deno.env.get('GEMINI_API_KEY');
-const MODEL = 'gemini-flash-lite-latest';
+// Försök först med den snabba Lite-modellen; om den är överbelastad (503)
+// eller rate-limited (429) efter sina egna återförsök, provar vi en sista
+// gång med vanliga Flash-modellen, som brukar ha mer ledig kapacitet.
+const MODEL_CANDIDATES = ['gemini-flash-lite-latest', 'gemini-flash-latest'];
+const ATTEMPTS_PER_MODEL = 2;
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -58,56 +62,68 @@ Deno.serve(async (req) => {
     if (!Array.isArray(categories) || !categories.length) throw new Error('Ingen kategorilista skickades med');
     console.log(`categorize-ingredients: ${ingredients.length} ingredienser, ${categories.length} kategorier, anropar Gemini…`);
 
-    const maxAttempts = 3;
     let geminiRes;
     let lastErrText = '';
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 45000);
-      try {
-        geminiRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${GEMINI_API_KEY}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
-            body: JSON.stringify({
-              contents: [{
-                parts: [
-                  { text: buildPrompt(categories) },
-                  { text: 'Ingredienser:\n' + ingredients.map((name: string, idx: number) => `${idx + 1}. ${name}`).join('\n') },
-                ],
-              }],
-              generationConfig: {
-                responseMimeType: 'application/json',
-                responseSchema: RESULT_SCHEMA,
-              },
-            }),
+    let bodyConsumed = false;
+    modelLoop:
+    for (const model of MODEL_CANDIDATES) {
+      for (let attempt = 1; attempt <= ATTEMPTS_PER_MODEL; attempt++) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 45000);
+        try {
+          geminiRes = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: controller.signal,
+              body: JSON.stringify({
+                contents: [{
+                  parts: [
+                    { text: buildPrompt(categories) },
+                    { text: 'Ingredienser:\n' + ingredients.map((name: string, idx: number) => `${idx + 1}. ${name}`).join('\n') },
+                  ],
+                }],
+                generationConfig: {
+                  responseMimeType: 'application/json',
+                  responseSchema: RESULT_SCHEMA,
+                },
+              }),
+            }
+          );
+        } catch (fetchErr) {
+          if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
+            throw new Error('Gemini svarade inte inom 45 sekunder (timeout)');
           }
-        );
-      } catch (fetchErr) {
-        if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
-          throw new Error('Gemini svarade inte inom 45 sekunder (timeout)');
+          throw fetchErr;
+        } finally {
+          clearTimeout(timeout);
         }
-        throw fetchErr;
-      } finally {
-        clearTimeout(timeout);
-      }
-      console.log(`categorize-ingredients: svar från Gemini (försök ${attempt}/${maxAttempts}), status ${geminiRes.status}`);
+        bodyConsumed = false;
+        console.log(`categorize-ingredients: svar från Gemini (modell ${model}, försök ${attempt}/${ATTEMPTS_PER_MODEL}), status ${geminiRes.status}`);
 
-      if (geminiRes.ok) break;
-      // 503 (överbelastad) och 429 (rate limit) är ofta tillfälliga — vänta och försök igen.
-      if ((geminiRes.status === 503 || geminiRes.status === 429) && attempt < maxAttempts) {
-        lastErrText = await geminiRes.text();
-        console.log(`categorize-ingredients: Gemini svarade ${geminiRes.status}, försöker igen om ${attempt * 1500}ms…`);
-        await new Promise(resolve => setTimeout(resolve, attempt * 1500));
-        continue;
+        if (geminiRes.ok) break modelLoop;
+        // 503 (överbelastad) och 429 (rate limit) är ofta tillfälliga — vänta och
+        // försök igen på samma modell, och byt sedan till nästa modell om den
+        // fortsätter vara överbelastad.
+        if (geminiRes.status === 503 || geminiRes.status === 429) {
+          lastErrText = await geminiRes.text();
+          bodyConsumed = true;
+          if (attempt < ATTEMPTS_PER_MODEL) {
+            console.log(`categorize-ingredients: ${model} svarade ${geminiRes.status}, försöker igen om ${attempt * 1500}ms…`);
+            await new Promise(resolve => setTimeout(resolve, attempt * 1500));
+            continue;
+          }
+          console.log(`categorize-ingredients: ${model} fortsatt överbelastad, byter modell om möjligt…`);
+          continue modelLoop;
+        }
+        // Annat fel (t.ex. ogiltig nyckel) — ge upp direkt, byt inte modell.
+        break modelLoop;
       }
-      break;
     }
 
     if (!geminiRes || !geminiRes.ok) {
-      const errText = geminiRes ? await geminiRes.text() : lastErrText;
+      const errText = bodyConsumed ? lastErrText : (geminiRes ? await geminiRes.text() : lastErrText);
       const status = geminiRes ? geminiRes.status : 'okänd';
       throw new Error(`Gemini svarade med fel (${status}): ${errText.slice(0, 300)}`);
     }
