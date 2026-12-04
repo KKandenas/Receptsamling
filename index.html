@@ -496,6 +496,7 @@
     border:1px solid #DAC98A; background:#FFFDF6; color:#6B5A2E; cursor:pointer; flex:0 0 auto;
   }
   .ingredientbank-del{ background:none; border:none; color:var(--brick); font-size:12px; cursor:pointer; padding:4px 0; flex:0 0 auto; }
+  .ingredient-cleanup-suggested{ font-size:11.5px; color:var(--mustard-deep); font-weight:700; margin-bottom:2px; }
 
   .explore-intro{ font-size:13.5px; color:var(--ink-soft); line-height:1.5; margin:0 0 16px; }
   .explore-searchrow{ display:flex; gap:8px; margin-bottom:20px; }
@@ -2429,6 +2430,46 @@ function uncategorizedIngredientGroups(){
   return Array.from(map.values()).sort((a,b) => b.instances.length - a.instances.length || a.name.localeCompare(b.name, 'sv'));
 }
 
+// Verkställer en rättning: byter namn på ingrediensen i alla recept som
+// delar den exakta skrivningen, och sparar den nya kategorin i banken.
+async function saveGroupResolution(group, newName, categoryId){
+  const byRecipe = new Map();
+  group.instances.forEach(inst => {
+    if(!byRecipe.has(inst.recipeId)) byRecipe.set(inst.recipeId, []);
+    byRecipe.get(inst.recipeId).push(inst.idx);
+  });
+  for(const [recipeId, idxs] of byRecipe){
+    const r = recipes.find(x => x.id === recipeId);
+    if(!r) continue;
+    const arr = ingredientsOf(r).map((item, idx) => idxs.includes(idx) ? { ...item, name: newName } : item);
+    const { error } = await sb.from('recipes').update({ ingredients_structured: arr }).eq('id', r.id);
+    if(error) return { error: `Kunde inte uppdatera "${r.name}": ` + error.message };
+    r.ingredients_structured = arr;
+  }
+  const catError = await setIngredientCategory(newName, categoryId);
+  if(catError) return { error: 'Kunde inte spara kategori: ' + catError.message };
+  return { error: null };
+}
+
+async function fetchIngredientSuggestions(names){
+  const { data, error } = await sb.functions.invoke('categorize-ingredients', {
+    body: { ingredients: names, categories: shopCategories.map(c => c.name) }
+  });
+  if(error){
+    let detail = error.message || 'okänt fel';
+    try{
+      const ctx = error.context;
+      if(ctx && typeof ctx.json === 'function'){
+        const body = await ctx.clone().json();
+        if(body && body.error) detail = body.error;
+      }
+    }catch(_){ /* behåll det generiska felmeddelandet */ }
+    throw new Error(detail);
+  }
+  if(data && data.error) throw new Error(data.error);
+  return (data && data.results) || [];
+}
+
 function openIngredientCleanup(){
   modalRoot.innerHTML = `
     <div class="overlay" id="ovCleanup">
@@ -2437,6 +2478,11 @@ function openIngredientCleanup(){
         <h2>Städa ospecificerade ingredienser</h2>
         <p class="explore-intro">Går igenom alla recept och listar ingredienser som inte matchar något i ingrediensbanken — t.ex. om det står "svartpeppar (finmald)" istället för bara "svartpeppar". Rätta texten och välj kategori, så uppdateras alla recept som delar samma skrivning, och ingrediensen sparas i banken.</p>
         <input type="text" id="cleanupSearch" class="search" placeholder="Sök…" style="width:100%; margin-bottom:12px; color:var(--ink); background:#FFFDF6; border:1px solid #DED2AC;">
+        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+          <button class="btn btn-secondary" id="aiSuggestBtn" type="button">✨ Föreslå med AI</button>
+          <button class="btn btn-primary" id="saveAllBtn" type="button">✓ Spara alla</button>
+          <span id="aiSuggestStatus" style="display:none; font-size:12.5px; color:var(--ink-soft);"></span>
+        </div>
         <div id="cleanupError" style="display:none; color:#A8432B; font-size:13.5px; margin-bottom:10px; font-weight:600;"></div>
         <div id="cleanupCount" style="font-size:12.5px; color:var(--ink-soft); margin-bottom:10px;"></div>
         <div id="cleanupList" style="max-height:420px; overflow-y:auto;"></div>
@@ -2464,14 +2510,17 @@ function openIngredientCleanup(){
     list.innerHTML = shown.map(g => {
       const recipeList = Array.from(g.recipeNames);
       const recipeLabel = recipeList.slice(0, 3).map(escapeHtml).join(', ') + (recipeList.length > 3 ? ` +${recipeList.length - 3} till` : '');
+      const nameValue = g.suggestedName != null ? g.suggestedName : g.name;
+      const suggestedBadge = g.suggestedName != null ? `<div class="ingredient-cleanup-suggested">✨ AI-förslag — granska och spara</div>` : '';
       return `
         <div class="ingredientbank-row ingredient-cleanup-row" data-name="${escapeHtml(g.name)}" style="flex-wrap:wrap;">
           <div style="flex:1; min-width:200px;">
-            <input type="text" class="ingredient-cleanup-name" value="${escapeHtml(g.name)}" style="width:100%; margin-bottom:4px;">
+            <input type="text" class="ingredient-cleanup-name" value="${escapeHtml(nameValue)}" style="width:100%; margin-bottom:4px;">
+            ${suggestedBadge}
             <div style="font-size:11.5px; color:var(--ink-soft);">Används i ${g.instances.length} ${g.instances.length === 1 ? 'recept' : 'recept'}: ${recipeLabel}</div>
           </div>
           <button type="button" class="btn btn-ghost ingredient-cleanup-strip" title="Ta bort (…), [x] och liknande skräptecken">Städa text</button>
-          <select class="ingredient-cleanup-category">${categorySelectOptionsHtml(null)}</select>
+          <select class="ingredient-cleanup-category">${categorySelectOptionsHtml(g.suggestedCategoryId || null)}</select>
           <button type="button" class="btn btn-secondary ingredient-cleanup-save">Spara</button>
         </div>
       `;
@@ -2495,21 +2544,8 @@ function openIngredientCleanup(){
         const categoryId = row.querySelector('.ingredient-cleanup-category').value || null;
         saveBtn.disabled = true; saveBtn.textContent = 'Sparar…';
         const group = groups.find(g => g.name === originalName);
-        const byRecipe = new Map();
-        group.instances.forEach(inst => {
-          if(!byRecipe.has(inst.recipeId)) byRecipe.set(inst.recipeId, []);
-          byRecipe.get(inst.recipeId).push(inst.idx);
-        });
-        for(const [recipeId, idxs] of byRecipe){
-          const r = recipes.find(x => x.id === recipeId);
-          if(!r) continue;
-          const arr = ingredientsOf(r).map((item, idx) => idxs.includes(idx) ? { ...item, name: newName } : item);
-          const { error } = await sb.from('recipes').update({ ingredients_structured: arr }).eq('id', r.id);
-          if(error){ showCleanupError(`Kunde inte uppdatera "${r.name}": ` + error.message); saveBtn.disabled = false; saveBtn.textContent = 'Spara'; return; }
-          r.ingredients_structured = arr;
-        }
-        const catError = await setIngredientCategory(newName, categoryId);
-        if(catError){ showCleanupError('Kunde inte spara kategori: ' + catError.message); saveBtn.disabled = false; saveBtn.textContent = 'Spara'; return; }
+        const { error } = await saveGroupResolution(group, newName, categoryId);
+        if(error){ showCleanupError(error); saveBtn.disabled = false; saveBtn.textContent = 'Spara'; return; }
         groups = uncategorizedIngredientGroups();
         renderCleanupList();
       };
@@ -2517,6 +2553,59 @@ function openIngredientCleanup(){
   }
   renderCleanupList();
   document.getElementById('cleanupSearch').addEventListener('input', renderCleanupList);
+
+  const aiBtn = document.getElementById('aiSuggestBtn');
+  const aiStatus = document.getElementById('aiSuggestStatus');
+  aiBtn.onclick = async () => {
+    if(!groups.length) return;
+    aiBtn.disabled = true; aiBtn.textContent = 'Frågar AI…';
+    aiStatus.style.display = ''; aiStatus.style.color = 'var(--ink-soft)';
+    aiStatus.textContent = `Analyserar ${groups.length} ingredienser…`;
+    try{
+      const results = await fetchIngredientSuggestions(groups.map(g => g.name));
+      let matched = 0;
+      results.forEach(res => {
+        const group = groups.find(g => g.name === res.original);
+        if(!group) return;
+        matched++;
+        group.suggestedName = (res.cleaned_name || res.original || '').trim() || group.name;
+        const cat = shopCategories.find(c => c.name === res.category);
+        group.suggestedCategoryId = cat ? cat.id : '';
+      });
+      aiStatus.textContent = `Klart! Fick förslag för ${matched} av ${groups.length} ingredienser — granska nedan och klicka Spara (eller "Spara alla").`;
+      aiStatus.style.color = '#4B6B4E';
+      renderCleanupList();
+    }catch(err){
+      aiStatus.textContent = 'Kunde inte hämta förslag: ' + (err.message || 'okänt fel');
+      aiStatus.style.color = '#A8432B';
+    }
+    aiBtn.disabled = false; aiBtn.textContent = '✨ Föreslå med AI';
+  };
+
+  document.getElementById('saveAllBtn').onclick = async () => {
+    const saveAllBtn = document.getElementById('saveAllBtn');
+    const rows = Array.from(document.querySelectorAll('.ingredient-cleanup-row'));
+    if(!rows.length) return;
+    saveAllBtn.disabled = true;
+    let done = 0;
+    for(const row of rows){
+      saveAllBtn.textContent = `Sparar… (${done + 1} av ${rows.length})`;
+      const originalName = row.dataset.name;
+      const newName = row.querySelector('.ingredient-cleanup-name').value.trim();
+      const categoryId = row.querySelector('.ingredient-cleanup-category').value || null;
+      if(newName){
+        const group = groups.find(g => g.name === originalName);
+        if(group){
+          const { error } = await saveGroupResolution(group, newName, categoryId);
+          if(error) showCleanupError(error);
+        }
+      }
+      done++;
+    }
+    groups = uncategorizedIngredientGroups();
+    saveAllBtn.disabled = false; saveAllBtn.textContent = '✓ Spara alla';
+    renderCleanupList();
+  };
 }
 document.getElementById('cleanupIngredientsBtn').onclick = () => { closeMoreMenu(); openIngredientCleanup(); };
 
