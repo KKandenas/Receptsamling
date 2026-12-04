@@ -375,6 +375,9 @@
   .ingredient-row-remove{
     background:none; border:none; color:var(--brick); font-size:16px; cursor:pointer; padding:4px; flex:0 0 auto;
   }
+  .ingredient-row-heading input.ingredient-heading-input{
+    flex:1; min-width:0; font-weight:700; font-family:'Fraunces',serif; font-size:15px;
+  }
   .ingredient-paste{ margin-top:14px; border-top:1px solid #EDE4CC; padding-top:12px; }
   .ingredient-paste label{
     display:block; font-family:'IBM Plex Mono',monospace; font-size:10.5px; text-transform:uppercase;
@@ -409,6 +412,8 @@
   .detail-text{ white-space:pre-wrap; line-height:1.6; font-size:14.5px; color:#3A362C; margin-top:6px; }
   .detail-ingredients{ margin:6px 0 0; padding-left:20px; font-size:14.5px; line-height:1.6; color:#3A362C; }
   .detail-ingredients li{ margin-bottom:2px; }
+  .ingredient-heading-label{ font-weight:700; color:var(--ink); font-size:14.5px; margin:10px 0 2px; }
+  .ingredient-heading-label:first-child{ margin-top:4px; }
   .detail-instructions{ margin:6px 0 0; padding-left:20px; font-size:14.5px; line-height:1.6; color:#3A362C; }
   .detail-instructions li{ margin-bottom:8px; }
   .shop-section{ margin-bottom:20px; }
@@ -480,6 +485,17 @@
   .tagrow-del{ background:transparent; color:var(--brick); border:1px solid #DFC7BE !important; }
   .addtagrow{ display:flex; gap:8px; margin-top:14px; }
   .addtagrow input{ flex:1; }
+  .addtagrow select{
+    font-family:'IBM Plex Mono',monospace; font-size:12px; border-radius:6px;
+    border:1px solid #DAC98A; background:#FFFDF6; color:#6B5A2E; padding:0 8px; cursor:pointer;
+  }
+  .ingredientbank-row{ display:flex; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid #EDE4CC; }
+  .ingredientbank-name{ flex:1; min-width:0; font-size:14px; }
+  .ingredientbank-row select{
+    font-family:'IBM Plex Mono',monospace; font-size:12px; padding:5px 8px; border-radius:6px;
+    border:1px solid #DAC98A; background:#FFFDF6; color:#6B5A2E; cursor:pointer; flex:0 0 auto;
+  }
+  .ingredientbank-del{ background:none; border:none; color:var(--brick); font-size:12px; cursor:pointer; padding:4px 0; flex:0 0 auto; }
 
   .explore-intro{ font-size:13.5px; color:var(--ink-soft); line-height:1.5; margin:0 0 16px; }
   .explore-searchrow{ display:flex; gap:8px; margin-bottom:20px; }
@@ -577,6 +593,7 @@
     <button class="theme-toggle" id="moreMenuBtn" type="button" aria-label="Fler alternativ" aria-haspopup="true" aria-expanded="false">⚙</button>
     <div class="dropdown-panel align-right" id="moreMenuPanel">
       <button class="dropdown-item" id="manageTagsBtn" type="button">Hantera taggar</button>
+      <button class="dropdown-item" id="manageIngredientBankBtn" type="button">Hantera ingrediensbank</button>
       <button class="dropdown-item" id="exploreBtn" type="button">Fler recept</button>
       <button class="dropdown-item" id="backfillBtn" type="button">Hämta ingredienser</button>
       <button class="dropdown-item" id="exportBtn" type="button">Exportera recept</button>
@@ -833,15 +850,44 @@ function splitIngredientLine(line){
   return { amount, name: rest };
 }
 
+// En rad som "Pajdeg:" eller "Fyllning:" är en rubrik för en grupp
+// ingredienser (t.ex. recept med flera delar), inte en ingrediens i sig.
+function isHeadingLine(line){
+  const t = String(line || '').trim();
+  return /:$/.test(t) && !/^[\d½¼¾⅓⅔]/.test(t);
+}
+function lineToIngredientRow(line){
+  return isHeadingLine(line)
+    ? { heading: true, name: String(line).trim().replace(/:$/, '').trim() }
+    : splitIngredientLine(line);
+}
+
 // Strukturerade ingredienser om de finns, annars tolkade på begäran ur den
 // gamla fri-textlistan (recept som inte hunnit migreras än).
 function ingredientsOf(r){
   if(r.ingredients_structured && r.ingredients_structured.length) return r.ingredients_structured;
-  if(r.ingredients && r.ingredients.length) return r.ingredients.map(splitIngredientLine);
+  if(r.ingredients && r.ingredients.length) return r.ingredients.map(lineToIngredientRow);
   return [];
 }
 function ingredientText(item){
   return item.amount ? `${item.amount} ${item.name}` : item.name;
+}
+// Bygger ihop <li>-rader grupperade under ev. rubriker, t.ex.
+// "Pajdeg:" följt av sina ingredienser, sen "Fyllning:" osv.
+function ingredientGroupsHtml(items){
+  let html = '';
+  let listOpen = false;
+  items.forEach(item => {
+    if(item.heading){
+      if(listOpen){ html += '</ul>'; listOpen = false; }
+      html += `<div class="ingredient-heading-label">${escapeHtml(item.name)}</div>`;
+    }else{
+      if(!listOpen){ html += '<ul class="detail-ingredients">'; listOpen = true; }
+      html += `<li>${escapeHtml(ingredientText(item))}</li>`;
+    }
+  });
+  if(listOpen) html += '</ul>';
+  return html;
 }
 
 function categoryForIngredientName(name){
@@ -1129,6 +1175,7 @@ function buildShoppingItems(weekRecipes){
   const items = [];
   weekRecipes.forEach(r => {
     ingredientsOf(r).forEach((item, idx) => {
+      if(item.heading) return; // rubriker som "Pajdeg:" är inget att handla
       items.push({ ing: ingredientText(item), name: item.name, recipeName: r.name, key: r.id + '::' + idx, categoryId: categoryForIngredientName(item.name) });
     });
   });
@@ -1350,6 +1397,15 @@ function drawWeekPlanPdfDayColumn(doc, day, x, width, top){
   }
   doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5);
   dayIngredients.forEach(item => {
+    if(item.heading){
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(...PDF_COLOR.ink);
+      const lines = doc.splitTextToSize(item.name, width);
+      doc.text(lines, x, cy + 6);
+      cy += Math.max(lines.length * 11, 13) + 4;
+      doc.setFont('helvetica', 'normal');
+      return;
+    }
     doc.setDrawColor(...PDF_COLOR.ink); doc.setLineWidth(0.6);
     doc.rect(x, cy, 7, 7);
     doc.setTextColor(...PDF_COLOR.ink);
@@ -1720,7 +1776,7 @@ async function migrateLegacyIngredients(){
   );
   if(!needsMigration.length) return;
   await Promise.all(needsMigration.map(async r => {
-    const structured = r.ingredients.map(splitIngredientLine);
+    const structured = r.ingredients.map(lineToIngredientRow);
     const { error } = await sb.from('recipes').update({ ingredients_structured: structured }).eq('id', r.id);
     if(!error) r.ingredients_structured = structured;
   }));
@@ -2031,7 +2087,7 @@ function openDetail(id){
         </div>
         ${galleryRest.length ? `<div class="detail-gallery">${galleryRest.map((src,i) => `<img src="${src}" alt="" data-idx="${i+1}">`).join('')}</div>` : ''}
         ${r.link ? `<div><a class="detail-link" href="${r.link}" target="_blank" rel="noopener">${escapeHtml(r.link)}</a></div>` : ''}
-        ${ingredientItems.length ? `<div class="detail-rating-label" style="margin-top:14px;">Ingredienser</div><ul class="detail-ingredients">${ingredientItems.map(item => `<li>${escapeHtml(ingredientText(item))}</li>`).join('')}</ul>` : ''}
+        ${ingredientItems.length ? `<div class="detail-rating-label" style="margin-top:14px;">Ingredienser</div>${ingredientGroupsHtml(ingredientItems)}` : ''}
         ${r.instructions && r.instructions.length ? `<div class="detail-rating-label" style="margin-top:14px;">Instruktioner</div><ol class="detail-instructions">${r.instructions.map(step => `<li>${escapeHtml(step)}</li>`).join('')}</ol>` : ''}
         ${r.note ? `<div class="detail-text">${escapeHtml(r.note)}</div>` : ''}
         <div class="detail-date">Sparat ${new Date(r.created_at).toLocaleDateString('sv-SE', {year:'numeric', month:'long', day:'numeric'})}</div>
@@ -2272,6 +2328,88 @@ function openTagManager(){
 }
 document.getElementById('manageTagsBtn').onclick = openTagManager;
 
+function categorySelectOptionsHtml(selectedId){
+  return `<option value="">Okategoriserat</option>` +
+    shopCategories.map(c => `<option value="${c.id}" ${c.id === selectedId ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
+}
+
+function openIngredientBankManager(){
+  modalRoot.innerHTML = `
+    <div class="overlay" id="ovIngredientBank">
+      <div class="modal">
+        <button class="modal-close" id="closeIngredientBank" aria-label="Stäng">✕</button>
+        <h2>Hantera ingrediensbank</h2>
+        <p class="explore-intro">Styr vilken kategori varje ingrediens hamnar i på inköpslistan. Ingredienser som inte kategoriserats än dyker upp som "Okategoriserat" i listan, med samma väljare som här.</p>
+        <input type="text" id="ingredientBankSearch" class="search" placeholder="Sök ingrediens…" style="width:100%; margin-bottom:12px; color:var(--ink); background:#FFFDF6; border:1px solid #DED2AC;">
+        <div id="ingredientBankError" style="display:none; color:#A8432B; font-size:13.5px; margin-bottom:10px; font-weight:600;"></div>
+        <div id="ingredientBankList" style="max-height:360px; overflow-y:auto;"></div>
+        <div class="addtagrow" style="margin-top:14px;">
+          <input type="text" id="newIngredientName" placeholder="Ny ingrediens…">
+          <select id="newIngredientCategory">${categorySelectOptionsHtml(null)}</select>
+          <button class="btn btn-secondary" id="addIngredientBankBtn" type="button">Lägg till</button>
+        </div>
+      </div>
+    </div>
+  `;
+  document.getElementById('closeIngredientBank').onclick = closeModal;
+  document.getElementById('ovIngredientBank').onclick = (e) => { if(e.target.id === 'ovIngredientBank') closeModal(); };
+
+  const bankError = document.getElementById('ingredientBankError');
+  function showBankError(msg){ bankError.textContent = msg; bankError.style.display = ''; }
+
+  function renderBankList(){
+    const term = document.getElementById('ingredientBankSearch').value.trim().toLowerCase();
+    const list = document.getElementById('ingredientBankList');
+    const entries = ingredientBank
+      .filter(e => !term || e.ingredient.includes(term))
+      .slice()
+      .sort((a,b) => a.ingredient.localeCompare(b.ingredient, 'sv'));
+    if(!entries.length){
+      list.innerHTML = `<p style="color:var(--ink-soft); font-size:13.5px;">${ingredientBank.length ? 'Inga träffar.' : 'Inga ingredienser kategoriserade än.'}</p>`;
+      return;
+    }
+    list.innerHTML = entries.map(e => `
+      <div class="ingredientbank-row" data-id="${e.id}">
+        <div class="ingredientbank-name">${escapeHtml(e.ingredient)}</div>
+        <select class="ingredientbank-category">${categorySelectOptionsHtml(e.category_id)}</select>
+        <button type="button" class="ingredientbank-del">Ta bort</button>
+      </div>
+    `).join('');
+    list.querySelectorAll('.ingredientbank-row').forEach(row => {
+      const id = row.dataset.id;
+      const entry = ingredientBank.find(e => e.id === id);
+      row.querySelector('.ingredientbank-category').onchange = async (e) => {
+        const val = e.target.value || null;
+        const { error } = await sb.from('ingredient_bank').update({ category_id: val }).eq('id', id);
+        if(error){ showBankError('Kunde inte spara: ' + error.message); return; }
+        entry.category_id = val;
+      };
+      row.querySelector('.ingredientbank-del').onclick = async () => {
+        const { error } = await sb.from('ingredient_bank').delete().eq('id', id);
+        if(error){ showBankError('Kunde inte ta bort: ' + error.message); return; }
+        ingredientBank = ingredientBank.filter(e => e.id !== id);
+        renderBankList();
+      };
+    });
+  }
+  renderBankList();
+  document.getElementById('ingredientBankSearch').addEventListener('input', renderBankList);
+
+  document.getElementById('addIngredientBankBtn').onclick = async () => {
+    const nameInput = document.getElementById('newIngredientName');
+    const categorySelect = document.getElementById('newIngredientCategory');
+    const name = nameInput.value.trim().toLowerCase();
+    if(!name) return;
+    if(ingredientBank.some(e => e.ingredient === name)){ showBankError('Den ingrediensen finns redan — ändra kategori i listan ovan istället.'); return; }
+    const { data, error } = await sb.from('ingredient_bank').insert([{ ingredient: name, category_id: categorySelect.value || null }]).select();
+    if(error){ showBankError('Kunde inte lägga till: ' + error.message); return; }
+    ingredientBank = ingredientBank.concat(data);
+    nameInput.value = '';
+    renderBankList();
+  };
+}
+document.getElementById('manageIngredientBankBtn').onclick = () => { closeMoreMenu(); openIngredientBankManager(); };
+
 function openExplore(prefillQuery){
   const groups = [];
   RECIPE_SITES.forEach(site => {
@@ -2458,6 +2596,14 @@ function drawRecipeBookPage(doc, r, ctx){
   doc.setFontSize(bodyFontSize);
   if(ingredientItems.length){
     ingredientItems.forEach(item => {
+      if(item.heading){
+        doc.setFont('helvetica', 'bold');
+        const lines = doc.splitTextToSize(item.name, colWidth);
+        doc.text(lines, leftX, ly);
+        ly += lines.length * lineHeight + 2;
+        doc.setFont('helvetica', 'normal');
+        return;
+      }
       const lines = doc.splitTextToSize('•  ' + ingredientText(item), colWidth);
       doc.text(lines, leftX, ly);
       ly += lines.length * lineHeight + 3;
@@ -2894,7 +3040,7 @@ function openBackfillIngredients(){
         if(info.ingredients && info.ingredients.length){
           // Select the row back after saving, so we report what Postgres actually
           // stored — not just that the request didn't error out.
-          const structured = info.ingredients.map(splitIngredientLine);
+          const structured = info.ingredients.map(lineToIngredientRow);
           const { data: saved, error } = await sb.from('recipes').update({ ingredients_structured: structured }).eq('id', r.id).select();
           if(error){ if(row) row.textContent = 'Kunde inte spara: ' + error.message; }
           else if(!saved || !saved.length || !(saved[0].ingredients_structured && saved[0].ingredients_structured.length)){
@@ -2966,11 +3112,15 @@ function openForm(id){
         <div class="field">
           <label>Ingredienser (valfritt)</label>
           <div class="ingredient-rows" id="ingredientRows"></div>
-          <button class="btn btn-ghost" id="addIngredientRow" type="button" style="margin-top:8px;">+ Lägg till ingrediens</button>
+          <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">
+            <button class="btn btn-ghost" id="addIngredientRow" type="button">+ Lägg till ingrediens</button>
+            <button class="btn btn-ghost" id="addHeadingRow" type="button">+ Lägg till rubrik</button>
+          </div>
           <div class="ingredient-paste">
             <label for="fIngredientsPaste">Eller klistra in flera rader på en gång</label>
-            <textarea id="fIngredientsPaste" placeholder="T.ex.&#10;400 g kycklingfilé&#10;2 dl grädde&#10;1 gul lök" style="min-height:70px;"></textarea>
+            <textarea id="fIngredientsPaste" placeholder="T.ex.&#10;Pajdeg:&#10;2 dl vetemjöl&#10;100 g smör&#10;Fyllning:&#10;3 ägg&#10;2 dl grädde" style="min-height:70px;"></textarea>
             <button class="btn btn-secondary" id="splitIngredientsBtn" type="button">Dela upp och lägg till</button>
+            <div style="font-size:11.5px; color:var(--ink-soft); margin-top:4px;">En rad som slutar på ":" (t.ex. "Pajdeg:") blir en rubrik istället för en ingrediens.</div>
           </div>
         </div>
         <div class="field">
@@ -3061,7 +3211,12 @@ function openForm(id){
 
   function renderIngredientRows(){
     const wrap = document.getElementById('ingredientRows');
-    wrap.innerHTML = ingredientRows.map((item, idx) => `
+    wrap.innerHTML = ingredientRows.map((item, idx) => item.heading ? `
+      <div class="ingredient-row ingredient-row-heading" data-idx="${idx}">
+        <input type="text" class="ingredient-heading-input" placeholder="Rubrik, t.ex. Pajdeg" value="${escapeHtml(item.name || '')}">
+        <button type="button" class="ingredient-row-remove" aria-label="Ta bort rad">✕</button>
+      </div>
+    ` : `
       <div class="ingredient-row" data-idx="${idx}">
         <input type="text" class="ingredient-amount" placeholder="Mängd" value="${escapeHtml(item.amount || '')}">
         <input type="text" class="ingredient-name" placeholder="Ingrediens" value="${escapeHtml(item.name || '')}">
@@ -3070,8 +3225,13 @@ function openForm(id){
     `).join('');
     wrap.querySelectorAll('.ingredient-row').forEach(row => {
       const idx = Number(row.dataset.idx);
-      row.querySelector('.ingredient-amount').oninput = (e) => { ingredientRows[idx].amount = e.target.value; };
-      row.querySelector('.ingredient-name').oninput = (e) => { ingredientRows[idx].name = e.target.value; };
+      const headingInput = row.querySelector('.ingredient-heading-input');
+      if(headingInput){
+        headingInput.oninput = (e) => { ingredientRows[idx].name = e.target.value; };
+      }else{
+        row.querySelector('.ingredient-amount').oninput = (e) => { ingredientRows[idx].amount = e.target.value; };
+        row.querySelector('.ingredient-name').oninput = (e) => { ingredientRows[idx].name = e.target.value; };
+      }
       row.querySelector('.ingredient-row-remove').onclick = () => { ingredientRows.splice(idx, 1); renderIngredientRows(); };
     });
   }
@@ -3085,11 +3245,19 @@ function openForm(id){
     if(last) last.querySelector('.ingredient-name').focus();
   };
 
+  document.getElementById('addHeadingRow').onclick = () => {
+    ingredientRows.push({ heading: true, name: '' });
+    renderIngredientRows();
+    const rows = document.querySelectorAll('#ingredientRows .ingredient-row-heading');
+    const last = rows[rows.length - 1];
+    if(last) last.querySelector('.ingredient-heading-input').focus();
+  };
+
   document.getElementById('splitIngredientsBtn').onclick = () => {
     const pasteInput = document.getElementById('fIngredientsPaste');
     const lines = pasteInput.value.split('\n').map(s => s.trim()).filter(Boolean);
     if(!lines.length) return;
-    lines.forEach(line => ingredientRows.push(splitIngredientLine(line)));
+    lines.forEach(line => ingredientRows.push(lineToIngredientRow(line)));
     pasteInput.value = '';
     renderIngredientRows();
   };
@@ -3117,7 +3285,7 @@ function openForm(id){
         renderThumbs();
       }
       if(info.ingredients && info.ingredients.length && !ingredientRows.length){
-        info.ingredients.forEach(line => ingredientRows.push(splitIngredientLine(line)));
+        info.ingredients.forEach(line => ingredientRows.push(lineToIngredientRow(line)));
         renderIngredientRows();
       }
       if(info.instructions && info.instructions.length && !instructionsInput.value.trim()){
@@ -3214,7 +3382,7 @@ function openForm(id){
       const servingsInput = document.getElementById('fServings');
       if(info.title && !nameInput.value.trim()) nameInput.value = info.title;
       if(info.ingredients && info.ingredients.length && !ingredientRows.length){
-        info.ingredients.forEach(line => ingredientRows.push(splitIngredientLine(line)));
+        info.ingredients.forEach(line => ingredientRows.push(lineToIngredientRow(line)));
         renderIngredientRows();
       }
       if(info.instructions && info.instructions.length && !instructionsInput.value.trim()){
@@ -3267,7 +3435,9 @@ function openForm(id){
     const link = document.getElementById('fLink').value.trim();
     const note = document.getElementById('fText').value.trim();
     const ingredients_structured = ingredientRows
-      .map(item => ({ amount: (item.amount || '').trim(), name: (item.name || '').trim() }))
+      .map(item => item.heading
+        ? { heading: true, name: (item.name || '').trim() }
+        : { amount: (item.amount || '').trim(), name: (item.name || '').trim() })
       .filter(item => item.name);
     const instructions = document.getElementById('fInstructions').value.split('\n').map(s => s.trim()).filter(Boolean);
     const timeVal = document.getElementById('fTime').value.trim();
