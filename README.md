@@ -85,6 +85,11 @@ alter table recipes add column if not exists ingredients text[] default '{}';
 alter table recipes add column if not exists view_count integer not null default 0;
 alter table recipes add column if not exists last_viewed_at timestamptz;
 alter table recipes add column if not exists is_everyday boolean not null default false;
+-- Delar upp ingredienser i mängd + ingrediens (t.ex. "2 dl" + "vetemjöl").
+-- Appen migrerar automatiskt alla befintliga recepts fria ingredienstext hit
+-- första gången de laddas efter att den här kolumnen finns — ingen manuell
+-- datamigrering behövs utöver att köra raden nedan.
+alter table recipes add column if not exists ingredients_structured jsonb not null default '[]'::jsonb;
 
 -- Betyg
 create table if not exists ratings (
