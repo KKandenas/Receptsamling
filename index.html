@@ -402,9 +402,20 @@
   .shop-section-title{ font-family:'Fraunces',serif; font-weight:600; font-size:17px; margin:0 0 8px; }
   .shop-item{ display:flex; align-items:center; gap:10px; padding:5px 0; font-size:14.5px; }
   .shop-item input[type=checkbox]{ width:17px; height:17px; accent-color:var(--mustard-deep); cursor:pointer; flex:0 0 auto; }
-  .shop-item label{ cursor:pointer; }
+  .shop-item label{ cursor:pointer; flex:1; min-width:0; }
   .shop-item.checked label{ text-decoration:line-through; color:var(--ink-soft); }
   .shop-missing{ font-size:13px; color:var(--ink-soft); font-style:italic; }
+  .shop-item-recipe{ font-size:11.5px; color:var(--ink-soft); }
+  .shop-categorize{
+    font-family:'IBM Plex Mono',monospace; font-size:11px; padding:4px 6px; border-radius:6px;
+    border:1px solid #DAC98A; background:#FFFDF6; color:#6B5A2E; cursor:pointer; flex:0 0 auto;
+  }
+  .shop-newcat{ display:flex; gap:6px; flex:0 0 auto; }
+  .shop-newcat-input{
+    font-family:'Karla',sans-serif; font-size:12.5px; padding:4px 8px; border-radius:6px;
+    border:1px solid #DED2AC; background:#FFFDF6; color:var(--ink); width:140px;
+  }
+  .shop-newcat-add{ font-size:12px; padding:4px 10px; }
   .detail-date{ font-family:'IBM Plex Mono',monospace; font-size:10.5px; color:#9C947C; margin-top:18px; }
   .comment-item{ padding:10px 0; border-bottom:1px solid #EDE4CC; }
   .comment-meta{ display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
@@ -703,6 +714,8 @@ let activeTagFilters = new Set();
 let searchTerm = "";
 let bookSelectMode = false;
 let bookSelectedIds = new Set();
+let shopCategories = []; // [{id, name, sort_order}]
+let ingredientBank = []; // [{id, ingredient, category_id}]
 
 function loadUserFromStorage(){
   try{
@@ -768,6 +781,65 @@ async function loadFavorites(){
 async function loadComments(){
   const { data, error } = await sb.from('comments').select('*').order('created_at', { ascending: true });
   comments = error ? [] : (data || []);
+}
+
+async function loadShopCategories(){
+  const { data, error } = await sb.from('shop_categories').select('*').order('sort_order', { ascending:true });
+  shopCategories = error ? [] : (data || []);
+}
+
+async function loadIngredientBank(){
+  const { data, error } = await sb.from('ingredient_bank').select('*');
+  ingredientBank = error ? [] : (data || []);
+}
+
+// Mängd-enheter vi känner igen framför en ingrediens, så "2 dl mjölk" och
+// "3 dl mjölk" kan matchas mot samma ingrediensbank-post ("mjölk"). Ingen
+// exakt vetenskap — stavningsvarianter (t.ex. "lök" vs "gul lök") blir
+// fortfarande separata poster som får kategoriseras var för sig.
+const INGREDIENT_UNITS = [
+  'g','gram','kg','kilo','dl','cl','ml','l','liter','msk','matsked','matskedar','tsk','tesked','teskedar',
+  'st','styck','stycken','port','portion','portioner','burk','burkar','paket','förpackning','förpackningar',
+  'påse','påsar','klyfta','klyftor','skiva','skivor','nypa','knippe','bunt','buntar','näve','krm'
+];
+function normalizeIngredientKey(line){
+  let s = String(line || '').toLowerCase().trim();
+  s = s.replace(/\([^)]*\)/g, ' '); // "(400 g)" o.dyl.
+  s = s.replace(/^(ca\.?\s+)?[\d½¼¾⅓⅔.,/]+(\s*[-–]\s*[\d½¼¾⅓⅔.,/]+)?\s*/i, '');
+  const unitPattern = new RegExp('^(' + INGREDIENT_UNITS.join('|') + ')\\.?\\s+', 'i');
+  s = s.replace(unitPattern, '');
+  s = s.replace(/^[\s,.:;-]+|[\s,.:;-]+$/g, '').trim();
+  return s || String(line || '').toLowerCase().trim();
+}
+
+function categoryForIngredient(line){
+  const key = normalizeIngredientKey(line);
+  const entry = ingredientBank.find(b => b.ingredient === key);
+  return entry ? entry.category_id : null;
+}
+
+async function setIngredientCategory(line, categoryId){
+  const key = normalizeIngredientKey(line);
+  const existing = ingredientBank.find(b => b.ingredient === key);
+  if(existing){
+    const { error } = await sb.from('ingredient_bank').update({ category_id: categoryId }).eq('id', existing.id);
+    if(!error) existing.category_id = categoryId;
+    return error;
+  }
+  const { data, error } = await sb.from('ingredient_bank').insert([{ ingredient: key, category_id: categoryId }]).select();
+  if(!error && data) ingredientBank.push(data[0]);
+  return error;
+}
+
+async function createShopCategory(name){
+  const trimmed = name.trim();
+  if(!trimmed) return { error: new Error('Namnet kan inte vara tomt.') };
+  const existing = shopCategories.find(c => c.name.toLowerCase() === trimmed.toLowerCase());
+  if(existing) return { data: existing, error: null };
+  const nextOrder = shopCategories.length ? Math.max(...shopCategories.map(c => c.sort_order)) + 1 : 1;
+  const { data, error } = await sb.from('shop_categories').insert([{ name: trimmed, sort_order: nextOrder }]).select();
+  if(!error && data){ shopCategories.push(data[0]); }
+  return { data: data && data[0], error };
 }
 
 function commentsFor(recipeId){
@@ -1021,20 +1093,58 @@ function saveShoppingChecked(weekKey, checked){
   try{ localStorage.setItem('receptladan_shop_' + weekKey, JSON.stringify(Array.from(checked))); }catch(e){ /* ignore */ }
 }
 
-function shopItemsHtml(recipe, checked){
-  if(!(recipe.ingredients && recipe.ingredients.length)){
-    return `<div class="shop-missing">Inga sparade ingredienser — kolla receptet manuellt.</div>`;
-  }
-  const items = recipe.ingredients.map((ing, idx) => ({ ing, key: recipe.id + '::' + idx }));
-  // Bockade ingredienser sjunker till botten (stabil sort bevarar ordningen inom varje grupp).
-  items.sort((a, b) => (checked.has(a.key) ? 1 : 0) - (checked.has(b.key) ? 1 : 0));
-  return items.map(({ ing, key }) => {
-    const isChecked = checked.has(key);
-    return `<div class="shop-item${isChecked ? ' checked' : ''}">
-      <input type="checkbox" id="shop-${key}" data-key="${key}" ${isChecked ? 'checked' : ''}>
-      <label for="shop-${key}">${escapeHtml(ing)}</label>
-    </div>`;
-  }).join('');
+function buildShoppingItems(weekRecipes){
+  const items = [];
+  weekRecipes.forEach(r => {
+    (r.ingredients || []).forEach((ing, idx) => {
+      items.push({ ing, recipeName: r.name, key: r.id + '::' + idx, categoryId: categoryForIngredient(ing) });
+    });
+  });
+  return items;
+}
+
+function groupShoppingItems(items){
+  const byCategory = new Map();
+  items.forEach(item => {
+    const k = item.categoryId || '_uncat';
+    if(!byCategory.has(k)) byCategory.set(k, []);
+    byCategory.get(k).push(item);
+  });
+  const sections = [];
+  shopCategories.forEach(cat => {
+    if(byCategory.has(cat.id)) sections.push({ id: cat.id, name: cat.name, items: byCategory.get(cat.id) });
+  });
+  if(byCategory.has('_uncat')) sections.push({ id: null, name: 'Okategoriserat', items: byCategory.get('_uncat') });
+  return sections;
+}
+
+function categorySelectHtml(itemIng){
+  const options = shopCategories.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
+  return `<select class="shop-categorize" data-ing="${escapeHtml(itemIng)}">
+    <option value="">Kategorisera…</option>
+    ${options}
+    <option value="__new__">+ Ny kategori…</option>
+  </select>`;
+}
+
+function shopSectionHtml(section, checked){
+  const items = section.items.slice()
+    .sort((a, b) => (checked.has(a.key) ? 1 : 0) - (checked.has(b.key) ? 1 : 0));
+  return `
+    <div class="shop-section">
+      <div class="shop-section-title">${escapeHtml(section.name)}</div>
+      <div class="shop-items">
+        ${items.map(item => {
+          const isChecked = checked.has(item.key);
+          return `<div class="shop-item${isChecked ? ' checked' : ''}">
+            <input type="checkbox" id="shop-${item.key}" data-key="${item.key}" ${isChecked ? 'checked' : ''}>
+            <label for="shop-${item.key}">${escapeHtml(item.ing)} <span class="shop-item-recipe">— ${escapeHtml(item.recipeName)}</span></label>
+            ${section.id === null ? categorySelectHtml(item.ing) : ''}
+          </div>`;
+        }).join('')}
+      </div>
+    </div>
+  `;
 }
 
 function openShoppingList(){
@@ -1060,36 +1170,78 @@ function openShoppingList(){
       <div class="modal">
         <button class="modal-close" id="closeShop" aria-label="Stäng">✕</button>
         <h2>Inköpslista</h2>
-        <p class="explore-intro">${escapeHtml(rangeLabel)} — en lista per recept, precis som ingredienserna är sparade (inga mängder slås ihop eller räknas om).</p>
-        ${weekRecipes.length === 0 ? `<p style="color:var(--ink-soft); font-size:14px;">Inga recept inplanerade den här veckan än.</p>` : weekRecipes.map(r => `
-          <div class="shop-section">
-            <div class="shop-section-title">${escapeHtml(r.name)}</div>
-            <div class="shop-items" id="shop-items-${r.id}">${shopItemsHtml(r, checked)}</div>
-          </div>
-        `).join('')}
+        <p class="explore-intro">${escapeHtml(rangeLabel)} — grupperad per kategori så det är lätt när du handlar (inga mängder slås ihop eller räknas om). Okategoriserade varor hamnar under "Okategoriserat" — kategorisera dem en gång så minns appen det nästa gång.</p>
+        <div id="shopError" style="display:none; color:#A8432B; font-size:13.5px; margin-bottom:10px; font-weight:600;"></div>
+        <div id="shopSections"></div>
       </div>
     </div>
   `;
   document.getElementById('closeShop').onclick = closeModal;
   document.getElementById('ovShop').onclick = (e) => { if(e.target.id === 'ovShop') closeModal(); };
 
+  const shopError = document.getElementById('shopError');
+  function showShopError(msg){ shopError.textContent = msg; shopError.style.display = ''; }
+
+  function render(){
+    const sectionsEl = document.getElementById('shopSections');
+    if(!weekRecipes.length){
+      sectionsEl.innerHTML = `<p style="color:var(--ink-soft); font-size:14px;">Inga recept inplanerade den här veckan än.</p>`;
+      return;
+    }
+    const items = buildShoppingItems(weekRecipes);
+    if(!items.length){
+      sectionsEl.innerHTML = `<div class="shop-missing">Inga sparade ingredienser för veckans recept — kolla recepten manuellt.</div>`;
+      return;
+    }
+    const sections = groupShoppingItems(items);
+    sectionsEl.innerHTML = sections.map(s => shopSectionHtml(s, checked)).join('');
+    bindShopCheckboxes();
+    bindCategorySelects();
+  }
+
   function bindShopCheckboxes(){
     modalRoot.querySelectorAll('.shop-item input[type=checkbox]').forEach(cb => {
       cb.onchange = () => {
         const key = cb.dataset.key;
-        const recipeId = key.split('::')[0];
         if(cb.checked) checked.add(key); else checked.delete(key);
         saveShoppingChecked(weekKey, checked);
-        const recipe = weekRecipes.find(r => r.id === recipeId);
-        const container = document.getElementById('shop-items-' + recipeId);
-        if(recipe && container){
-          container.innerHTML = shopItemsHtml(recipe, checked);
-          bindShopCheckboxes();
-        }
+        render();
       };
     });
   }
-  bindShopCheckboxes();
+
+  function bindCategorySelects(){
+    modalRoot.querySelectorAll('.shop-categorize').forEach(sel => {
+      sel.onchange = async () => {
+        const ing = sel.dataset.ing;
+        if(sel.value === '__new__'){
+          const wrap = document.createElement('div');
+          wrap.className = 'shop-newcat';
+          wrap.innerHTML = `
+            <input type="text" placeholder="Kategorinamn…" class="shop-newcat-input">
+            <button type="button" class="btn btn-secondary shop-newcat-add">Lägg till</button>
+          `;
+          sel.replaceWith(wrap);
+          const input = wrap.querySelector('.shop-newcat-input');
+          input.focus();
+          wrap.querySelector('.shop-newcat-add').onclick = async () => {
+            const { data: cat, error } = await createShopCategory(input.value);
+            if(error || !cat){ showShopError('Kunde inte lägga till kategori: ' + (error ? error.message : 'okänt fel')); return; }
+            const catError = await setIngredientCategory(ing, cat.id);
+            if(catError){ showShopError('Kunde inte spara kategori: ' + catError.message); return; }
+            render();
+          };
+          return;
+        }
+        if(!sel.value) return;
+        const error = await setIngredientCategory(ing, sel.value);
+        if(error){ showShopError('Kunde inte spara kategori: ' + error.message); return; }
+        render();
+      };
+    });
+  }
+
+  render();
 }
 
 const PDF_COLOR = {
@@ -1517,6 +1669,8 @@ async function loadRecipes(){
   await loadRatings();
   await loadFavorites();
   await loadComments();
+  await loadShopCategories();
+  await loadIngredientBank();
   renderTagBar();
   renderGrid();
 }
