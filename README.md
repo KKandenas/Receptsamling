@@ -19,7 +19,8 @@ Byggd som en enda fristående webbsida (`index.html`), värd gratis på GitHub P
 - **Favoriter** – hjärtmarkera vems recept som helst och hitta dem snabbt igen under "Favoriter", utan att behöva kopiera dem till din egen låda.
 - **Kommentarer** – skriv korta kommentarer på vilket recept som helst (t.ex. "bytte ut X mot Y"), synliga för alla i receptlådan. Man kan bara ta bort sina egna kommentarer.
 - **Ljust/mörkt läge** – växla tema med knappen uppe i hörnet, valet sparas i din webbläsare.
-- **Veckoplanering** – planera din vecka med recept från hela receptlådan, eller låt "Slumpa förslag" fylla tomma dagar automatiskt (med viss variation om recepten är taggade t.ex. Fisk/Kött/Vegetariskt).
+- **Veckoplanering** – planera din vecka med recept från hela receptlådan, eller låt "Slumpa förslag" fylla tomma dagar automatiskt (med viss variation om recepten är taggade t.ex. Fisk/Kött/Vegetariskt). Markera recept som "Vardagsmat" så prioriterar slumpningen dem automatiskt, med en kryssruta för att ändå inkludera allt inför en högtidsvecka.
+- **Kategoriserad inköpslista** – veckans inköpslista grupperas automatiskt per kategori (t.ex. Frukt & grönt, Kött & fisk, Mejeri & kylvaror) via en delad ingrediensbank. Nya/okategoriserade ingredienser hamnar under "Okategoriserat" med en liten väljare för att kategorisera dem direkt i listan — gjort en gång minns appen det nästa gång samma ingrediens dyker upp.
 - **Sök, filtrera och sortera** – sök på namn eller anteckningstext, filtrera på taggar, sortera på senast tillagda, bokstavsordning, betyg, senast öppnad eller populärast (flest öppningar).
 - **Export** – exportera allt som en JSON-backup, eller som en snygg utskriftsvänlig PDF (med klickbara länkar), som respekterar aktiva filter.
 
@@ -130,6 +131,30 @@ create table if not exists comments (
 );
 alter table comments enable row level security;
 create policy "allow all" on comments for all using (true) with check (true);
+
+-- Kategorier för ingrediensbanken (styr ordningen i inköpslistan)
+create table if not exists shop_categories (
+  id uuid primary key default gen_random_uuid(),
+  name text not null unique,
+  sort_order integer not null default 0
+);
+alter table shop_categories enable row level security;
+create policy "allow all" on shop_categories for all using (true) with check (true);
+
+insert into shop_categories (name, sort_order) values
+  ('Frukt & grönt', 1), ('Kött & fisk', 2), ('Mejeri & kylvaror', 3),
+  ('Bröd & skafferi', 4), ('Fryst', 5), ('Kryddor & smaksättare', 6), ('Övrigt', 7)
+on conflict (name) do nothing;
+
+-- Ingrediensbank: vilken kategori en viss ingrediens hör till, för den kategoriserade inköpslistan
+create table if not exists ingredient_bank (
+  id uuid primary key default gen_random_uuid(),
+  ingredient text not null unique,
+  category_id uuid references shop_categories(id) on delete set null,
+  created_at timestamptz default now()
+);
+alter table ingredient_bank enable row level security;
+create policy "allow all" on ingredient_bank for all using (true) with check (true);
 
 -- Skapa en första receptlåda
 insert into users (name) values ('Irene') on conflict (name) do nothing;
