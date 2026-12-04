@@ -21,6 +21,7 @@ Byggd som en enda fristående webbsida (`index.html`), värd gratis på GitHub P
 - **Ljust/mörkt läge** – växla tema med knappen uppe i hörnet, valet sparas i din webbläsare.
 - **Veckoplanering** – planera din vecka med recept från hela receptlådan, eller låt "Slumpa förslag" fylla tomma dagar automatiskt (med viss variation om recepten är taggade t.ex. Fisk/Kött/Vegetariskt). Markera recept som "Vardagsmat" så prioriterar slumpningen dem automatiskt, med en kryssruta för att ändå inkludera allt inför en högtidsvecka.
 - **Kategoriserad inköpslista** – veckans inköpslista grupperas automatiskt per kategori (t.ex. Frukt & grönt, Kött & fisk, Mejeri & kylvaror) via en delad ingrediensbank. Nya/okategoriserade ingredienser hamnar under "Okategoriserat" med en liten väljare för att kategorisera dem direkt i listan — gjort en gång minns appen det nästa gång samma ingrediens dyker upp. Hela ingrediensbanken kan ses, sökas igenom och redigeras via "Hantera ingrediensbank".
+- **Städa ospecificerade ingredienser** – en genomgång av alla recept som listar ingredienser som inte matchar ingrediensbanken (t.ex. "svartpeppar (finmald)" istället för bara "svartpeppar"), med en "Städa text"-knapp som tar bort skräptecken och "✨ Föreslå med AI" som låter Gemini föreslå rensat namn + kategori för alla på en gång — granska och tryck "Spara alla" för att godkänna.
 - **Ingredienser med mängd + rubriker** – varje ingrediens sparas uppdelad i mängd och namn (t.ex. "2 dl" + "vetemjöl"), vilket gör kategoriseringen i inköpslistan tillförlitlig. Recept med flera delar (t.ex. en paj) kan ha egna rubriker i ingredienslistan, som "Pajdeg:" och "Fyllning:" — skriv bara en rad som slutar på ":" så blir den en rubrik istället för en ingrediens.
 - **Sök, filtrera och sortera** – sök på namn eller anteckningstext, filtrera på taggar, sortera på senast tillagda, bokstavsordning, betyg, senast öppnad eller populärast (flest öppningar).
 - **Export** – exportera allt som en JSON-backup, eller som en snygg utskriftsvänlig PDF (med klickbara länkar), som respekterar aktiva filter.
@@ -362,6 +363,24 @@ Uppdatera sedan `SUPABASE_URL` och `SUPABASE_ANON_KEY` högst upp i `index.html`
 
 ### Hålla Supabase vaket
 Filen `.github/workflows/keep-alive.yml` pingar databasen var tredje dag och committar en liten tidsstämpel, vilket håller både Supabase-projektet och det schemalagda jobbet självt vid liv på obestämd tid.
+
+### Edge Functions (valfritt, för AI-funktioner)
+Två funktioner i `supabase/functions/` använder Google Gemini för att slippa mata in saker för hand. Båda är valfria — appen funkar utan dem, men respektive knapp i appen slutar fungera om funktionen inte är deployad.
+
+- `parse-recipe-image` – läser av ett foto av ett recept (t.ex. en kokbokssida) och fyller i namn/ingredienser/instruktioner automatiskt.
+- `categorize-ingredients` – används av "✨ Föreslå med AI" i "Städa ospecificerade ingredienser", och föreslår ett rensat ingrediensnamn + kategori för varje ingrediens som inte matchar ingrediensbanken.
+
+Sätt upp en gång (via [Supabase CLI](https://supabase.com/docs/guides/cli)):
+
+```sh
+supabase login
+supabase link --project-ref <ditt-projekt-ref>
+supabase secrets set GEMINI_API_KEY=<din-gemini-api-nyckel>   # https://aistudio.google.com/apikey
+supabase functions deploy parse-recipe-image
+supabase functions deploy categorize-ingredients
+```
+
+Nyckeln lever bara server-side i Supabase och skickas aldrig till webbläsaren. Deploya `categorize-ingredients` på nytt om ni redan deployat `parse-recipe-image` tidigare och bara saknar den nya — de delar samma `GEMINI_API_KEY`-secret, så inget extra behöver sättas upp.
 
 ---
 
