@@ -57,43 +57,58 @@ Deno.serve(async (req) => {
     // Gemini-anropet kan i värsta fall hänga (nätverk, Googles sida) — utan en
     // egen deadline här skulle funktionen bara köra tills plattformen dödar
     // den, utan att klienten eller loggarna får veta varför.
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 45000);
+    const maxAttempts = 3;
     let geminiRes;
-    try {
-      geminiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${GEMINI_API_KEY}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            contents: [{
-              parts: [
-                { text: PROMPT },
-                { inline_data: { mime_type: mimeType || 'image/jpeg', data: image } },
-              ],
-            }],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              responseSchema: RECIPE_SCHEMA,
-            },
-          }),
+    let lastErrText = '';
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 45000);
+      try {
+        geminiRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${GEMINI_API_KEY}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              contents: [{
+                parts: [
+                  { text: PROMPT },
+                  { inline_data: { mime_type: mimeType || 'image/jpeg', data: image } },
+                ],
+              }],
+              generationConfig: {
+                responseMimeType: 'application/json',
+                responseSchema: RECIPE_SCHEMA,
+              },
+            }),
+          }
+        );
+      } catch (fetchErr) {
+        if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
+          throw new Error('Gemini svarade inte inom 45 sekunder (timeout)');
         }
-      );
-    } catch (fetchErr) {
-      if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
-        throw new Error('Gemini svarade inte inom 45 sekunder (timeout)');
+        throw fetchErr;
+      } finally {
+        clearTimeout(timeout);
       }
-      throw fetchErr;
-    } finally {
-      clearTimeout(timeout);
-    }
-    console.log(`parse-recipe-image: svar från Gemini, status ${geminiRes.status}`);
+      console.log(`parse-recipe-image: svar från Gemini (försök ${attempt}/${maxAttempts}), status ${geminiRes.status}`);
 
-    if (!geminiRes.ok) {
-      const errText = await geminiRes.text();
-      throw new Error(`Gemini svarade med fel (${geminiRes.status}): ${errText.slice(0, 300)}`);
+      if (geminiRes.ok) break;
+      // 503 (överbelastad) och 429 (rate limit) är ofta tillfälliga — vänta och försök igen.
+      if ((geminiRes.status === 503 || geminiRes.status === 429) && attempt < maxAttempts) {
+        lastErrText = await geminiRes.text();
+        console.log(`parse-recipe-image: Gemini svarade ${geminiRes.status}, försöker igen om ${attempt * 1500}ms…`);
+        await new Promise(resolve => setTimeout(resolve, attempt * 1500));
+        continue;
+      }
+      break;
+    }
+
+    if (!geminiRes || !geminiRes.ok) {
+      const errText = geminiRes ? await geminiRes.text() : lastErrText;
+      const status = geminiRes ? geminiRes.status : 'okänd';
+      throw new Error(`Gemini svarade med fel (${status}): ${errText.slice(0, 300)}`);
     }
 
     const data = await geminiRes.json();
