@@ -2470,7 +2470,7 @@ function openIngredientCleanup(){
             <input type="text" class="ingredient-cleanup-name" value="${escapeHtml(g.name)}" style="width:100%; margin-bottom:4px;">
             <div style="font-size:11.5px; color:var(--ink-soft);">Används i ${g.instances.length} ${g.instances.length === 1 ? 'recept' : 'recept'}: ${recipeLabel}</div>
           </div>
-          <button type="button" class="btn btn-ghost ingredient-cleanup-strip" title="Ta bort text inom parentes">Ta bort (…)</button>
+          <button type="button" class="btn btn-ghost ingredient-cleanup-strip" title="Ta bort (…), [x] och liknande skräptecken">Städa text</button>
           <select class="ingredient-cleanup-category">${categorySelectOptionsHtml(null)}</select>
           <button type="button" class="btn btn-secondary ingredient-cleanup-save">Spara</button>
         </div>
@@ -2480,7 +2480,13 @@ function openIngredientCleanup(){
       const originalName = row.dataset.name;
       const nameInput = row.querySelector('.ingredient-cleanup-name');
       row.querySelector('.ingredient-cleanup-strip').onclick = () => {
-        nameInput.value = nameInput.value.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+        // Tar bort (…), [...] (t.ex. kvarglömda "- [x]"-kryssrutor från
+        // receptimport) och en eventuell dash som blir kvar efter det.
+        let s = nameInput.value;
+        s = s.replace(/[\(\[][^)\]]*[\)\]]/g, ' ');
+        s = s.replace(/\s+/g, ' ').trim();
+        s = s.replace(/[-–—]+\s*$/, '').trim();
+        nameInput.value = s;
       };
       row.querySelector('.ingredient-cleanup-save').onclick = async () => {
         const saveBtn = row.querySelector('.ingredient-cleanup-save');
