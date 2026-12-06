@@ -378,6 +378,12 @@
   .ingredient-row-heading input.ingredient-heading-input{
     flex:1; min-width:0; font-weight:700; font-family:'Fraunces',serif; font-size:15px;
   }
+  .ingredient-row-move{ display:flex; flex-direction:column; gap:1px; flex:0 0 auto; }
+  .ingredient-row-move button{
+    background:none; border:none; color:var(--ink-soft); font-size:11px; cursor:pointer; padding:1px 4px; line-height:1;
+  }
+  .ingredient-row-move button:disabled{ opacity:.25; cursor:default; }
+  .ingredient-row-toggle-heading{ font-size:11.5px; padding:5px 8px; flex:0 0 auto; white-space:nowrap; }
   .ingredient-paste{ margin-top:14px; border-top:1px solid #EDE4CC; padding-top:12px; }
   .ingredient-paste label{
     display:block; font-family:'IBM Plex Mono',monospace; font-size:10.5px; text-transform:uppercase;
@@ -3578,15 +3584,26 @@ function openForm(id){
 
   function renderIngredientRows(){
     const wrap = document.getElementById('ingredientRows');
+    const last = ingredientRows.length - 1;
+    const moveButtons = (idx) => `
+      <div class="ingredient-row-move">
+        <button type="button" class="ingredient-row-up" aria-label="Flytta upp" ${idx === 0 ? 'disabled' : ''}>▲</button>
+        <button type="button" class="ingredient-row-down" aria-label="Flytta ner" ${idx === last ? 'disabled' : ''}>▼</button>
+      </div>
+    `;
     wrap.innerHTML = ingredientRows.map((item, idx) => item.heading ? `
       <div class="ingredient-row ingredient-row-heading" data-idx="${idx}">
+        ${moveButtons(idx)}
         <input type="text" class="ingredient-heading-input" placeholder="Rubrik, t.ex. Pajdeg" value="${escapeHtml(item.name || '')}">
+        <button type="button" class="btn btn-ghost ingredient-row-toggle-heading" title="Gör till vanlig ingrediens">Gör till ingrediens</button>
         <button type="button" class="ingredient-row-remove" aria-label="Ta bort rad">✕</button>
       </div>
     ` : `
       <div class="ingredient-row" data-idx="${idx}">
+        ${moveButtons(idx)}
         <input type="text" class="ingredient-amount" placeholder="Mängd" value="${escapeHtml(item.amount || '')}">
         <input type="text" class="ingredient-name" placeholder="Ingrediens" value="${escapeHtml(item.name || '')}">
+        <button type="button" class="btn btn-ghost ingredient-row-toggle-heading" title="Gör till rubrik">Gör till rubrik</button>
         <button type="button" class="ingredient-row-remove" aria-label="Ta bort rad">✕</button>
       </div>
     `).join('');
@@ -3599,6 +3616,21 @@ function openForm(id){
         row.querySelector('.ingredient-amount').oninput = (e) => { ingredientRows[idx].amount = e.target.value; };
         row.querySelector('.ingredient-name').oninput = (e) => { ingredientRows[idx].name = e.target.value; };
       }
+      row.querySelector('.ingredient-row-toggle-heading').onclick = () => {
+        const item = ingredientRows[idx];
+        ingredientRows[idx] = item.heading ? { amount: '', name: item.name || '' } : { heading: true, name: item.name || '' };
+        renderIngredientRows();
+      };
+      row.querySelector('.ingredient-row-up').onclick = () => {
+        if(idx === 0) return;
+        [ingredientRows[idx - 1], ingredientRows[idx]] = [ingredientRows[idx], ingredientRows[idx - 1]];
+        renderIngredientRows();
+      };
+      row.querySelector('.ingredient-row-down').onclick = () => {
+        if(idx === ingredientRows.length - 1) return;
+        [ingredientRows[idx], ingredientRows[idx + 1]] = [ingredientRows[idx + 1], ingredientRows[idx]];
+        renderIngredientRows();
+      };
       row.querySelector('.ingredient-row-remove').onclick = () => { ingredientRows.splice(idx, 1); renderIngredientRows(); };
     });
   }
