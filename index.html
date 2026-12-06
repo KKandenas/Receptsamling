@@ -1225,8 +1225,17 @@ function categorySelectHtml(itemName){
 }
 
 function shopSectionHtml(section, checked){
-  const items = section.items.slice()
-    .sort((a, b) => (checked.has(a.key) ? 1 : 0) - (checked.has(b.key) ? 1 : 0));
+  // Sorterat alfabetiskt på ingrediensnamn (inte hela raden med mängd) så att
+  // varianter av samma ingrediens — t.ex. "salt", "salt, grovmalen" och
+  // "salt, havssalt" från olika recept — hamnar i följd istället för utspritt
+  // i den ordning recepten råkar ligga i veckoplanen.
+  const items = section.items.slice().sort((a, b) => {
+    const checkedDiff = (checked.has(a.key) ? 1 : 0) - (checked.has(b.key) ? 1 : 0);
+    if(checkedDiff) return checkedDiff;
+    const nameDiff = a.name.localeCompare(b.name, 'sv', { sensitivity: 'base' });
+    if(nameDiff) return nameDiff;
+    return a.recipeName.localeCompare(b.recipeName, 'sv', { sensitivity: 'base' });
+  });
   return `
     <div class="shop-section">
       <div class="shop-section-title">${escapeHtml(section.name)}</div>
