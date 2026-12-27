@@ -384,6 +384,28 @@
   }
   .ingredient-row-move button:disabled{ opacity:.25; cursor:default; }
   .ingredient-row-toggle-heading{ font-size:11.5px; padding:5px 8px; flex:0 0 auto; white-space:nowrap; }
+  #cookModeBtn.active{ background:var(--mustard-deep); color:#FBF6E9; border-color:var(--mustard-deep); }
+  #printArea{ display:none; }
+  @media print{
+    html,body{ background:#fff !important; }
+    body > *:not(#printArea){ display:none !important; }
+    #printArea{ display:block !important; position:static; }
+    @page{ size:A4; margin:14mm; }
+    #printArea{ font-family:'IBM Plex Sans', Arial, sans-serif; color:#111; }
+    #printArea h1{ font-family:'Fraunces',serif; font-size:22px; margin:0 0 4px; }
+    #printArea .print-meta{ font-size:12px; color:#444; margin-bottom:10px; }
+    #printArea .print-note{ font-size:11px; color:#444; margin-bottom:10px; white-space:pre-wrap; }
+    #printArea img.print-hero{ max-width:100%; max-height:55mm; object-fit:cover; border-radius:4px; margin-bottom:10px; }
+    #printArea .print-cols{ display:flex; gap:22px; align-items:flex-start; }
+    #printArea .print-cols > div{ flex:1; min-width:0; }
+    #printArea h2{ font-family:'IBM Plex Mono',monospace; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:#555; margin:0 0 6px; border-bottom:1px solid #ccc; padding-bottom:2px; }
+    #printArea .detail-ingredients, #printArea .print-instructions ol{ font-size:12px; line-height:1.45; margin:0 0 10px; padding-left:18px; }
+    #printArea .ingredient-heading-label{ font-weight:700; margin:8px 0 2px; font-size:12px; }
+    #printArea .ingredient-heading-label:first-child{ margin-top:0; }
+    #printArea .print-instructions ol{ padding-left:16px; }
+    #printArea .print-instructions li{ margin-bottom:6px; }
+    #printArea .print-footer{ margin-top:14px; font-size:9.5px; color:#888; }
+  }
   .ingredient-paste{ margin-top:14px; border-top:1px solid #EDE4CC; padding-top:12px; }
   .ingredient-paste label{
     display:block; font-family:'IBM Plex Mono',monospace; font-size:10.5px; text-transform:uppercase;
@@ -682,6 +704,7 @@
 </div>
 
 <div id="modalRoot"></div>
+<div id="printArea"></div>
 
 <script type="module">
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
@@ -1010,6 +1033,51 @@ async function setMyRating(recipeId, value){
   await loadRatings();
   renderGrid();
   if(document.getElementById('ovDetail')) openDetail(recipeId);
+}
+
+// Laga-läge: håller skärmen vaken via Screen Wake Lock API medan man lagar.
+let cookModeOn = false;
+let wakeLockSentinel = null;
+async function requestWakeLock(){
+  if(!('wakeLock' in navigator)) return false;
+  try{
+    wakeLockSentinel = await navigator.wakeLock.request('screen');
+    wakeLockSentinel.addEventListener('release', () => { wakeLockSentinel = null; });
+    return true;
+  }catch(_){
+    return false;
+  }
+}
+async function releaseWakeLock(){
+  if(!wakeLockSentinel) return;
+  try{ await wakeLockSentinel.release(); }catch(_){}
+  wakeLockSentinel = null;
+}
+// Webbläsare släpper wake locket automatiskt när fliken göms (byter app etc).
+// Om laga-läge fortfarande är påslaget när man kommer tillbaka, be om det igen.
+document.addEventListener('visibilitychange', () => {
+  if(cookModeOn && document.visibilityState === 'visible' && !wakeLockSentinel) requestWakeLock();
+});
+
+function printRecipe(r){
+  const imgs = imagesOf(r);
+  const area = document.getElementById('printArea');
+  area.innerHTML = `
+    <h1>${escapeHtml(r.name)}</h1>
+    ${(r.time_minutes || r.servings) ? `<div class="print-meta">${[r.time_minutes ? `⏱ ${r.time_minutes} min` : '', r.servings ? `🍽 ${r.servings} portioner` : ''].filter(Boolean).join(' · ')}</div>` : ''}
+    ${imgs.length ? `<img class="print-hero" src="${imgs[0]}" alt="">` : ''}
+    <div class="print-cols">
+      <div>
+        ${ingredientsOf(r).length ? `<h2>Ingredienser</h2>${ingredientGroupsHtml(ingredientsOf(r))}` : ''}
+        ${r.note ? `<div class="print-note"><h2>Anteckning</h2>${escapeHtml(r.note)}</div>` : ''}
+      </div>
+      <div class="print-instructions">
+        ${r.instructions && r.instructions.length ? `<h2>Instruktioner</h2><ol>${r.instructions.map(step => `<li>${escapeHtml(step)}</li>`).join('')}</ol>` : ''}
+      </div>
+    </div>
+    <div class="print-footer">Receptlådan — ${escapeHtml(ownerName(r.owner_id))}s recept</div>
+  `;
+  window.print();
 }
 
 let mealPlan = []; // [{id, user_id, plan_date, recipe_id}] for currentUser
@@ -2139,7 +2207,11 @@ function openDetail(id){
             <button class="btn btn-secondary" id="completeBtn" type="button" style="white-space:nowrap;">Komplettera recept</button>
           </div>
         ` : ''}
-        <button class="btn btn-ghost" id="findSimilarBtn" type="button" style="margin-bottom:12px;">🔎 Sök liknande recept</button>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+          <button class="btn btn-ghost" id="findSimilarBtn" type="button">🔎 Sök liknande recept</button>
+          <button class="btn btn-ghost" id="cookModeBtn" type="button">👨‍🍳 Laga-läge</button>
+          <button class="btn btn-ghost" id="printRecipeBtn" type="button">🖨️ Skriv ut</button>
+        </div>
         <div class="detail-rating">
           <div class="detail-rating-label">Snittbetyg</div>
           ${starsMarkupReadonly(stats.avg, stats.count)}
@@ -2175,6 +2247,30 @@ function openDetail(id){
   document.getElementById('ovDetail').onclick = (e) => { if(e.target.id === 'ovDetail') closeModal(); };
   document.getElementById('favToggleDetail').onclick = (e) => { e.stopPropagation(); toggleFavorite(r.id); };
   document.getElementById('findSimilarBtn').onclick = () => openExplore(r.name);
+  document.getElementById('printRecipeBtn').onclick = () => printRecipe(r);
+  const cookBtn = document.getElementById('cookModeBtn');
+  function updateCookBtnLabel(){
+    cookBtn.textContent = cookModeOn ? '☀️ Laga-läge på' : '👨‍🍳 Laga-läge';
+    cookBtn.classList.toggle('active', cookModeOn);
+  }
+  updateCookBtnLabel();
+  cookBtn.onclick = async () => {
+    const detailError = document.getElementById('detailError');
+    if(cookModeOn){
+      cookModeOn = false;
+      await releaseWakeLock();
+      updateCookBtnLabel();
+      return;
+    }
+    const ok = await requestWakeLock();
+    if(!ok){
+      detailError.textContent = 'Din enhet/webbläsare stödjer tyvärr inte att hålla skärmen vaken.';
+      detailError.style.display = '';
+      return;
+    }
+    cookModeOn = true;
+    updateCookBtnLabel();
+  };
   if(hasImage){
     const hero = modalRoot.querySelector('.detail-hero');
     hero.style.cursor = 'pointer';
@@ -2254,7 +2350,10 @@ function openDetail(id){
   }
 }
 
-function closeModal(){ modalRoot.innerHTML = ''; }
+function closeModal(){
+  if(cookModeOn){ cookModeOn = false; releaseWakeLock(); }
+  modalRoot.innerHTML = '';
+}
 
 function openLightbox(images, startIdx){
   let idx = startIdx || 0;
